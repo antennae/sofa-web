@@ -147,6 +147,16 @@ EMSCRIPTEN_KEEPALIVE void sim_step()
     sofa::simulation::node::animate(g_root.get(), g_root->getDt());
 }
 
+// Back to the initial state, as runSofa's reset does: positions, velocities and time.
+// Values edited in data fields are kept.
+EMSCRIPTEN_KEEPALIVE void sim_reset()
+{
+    g_spring->d_stiffness.setValue({(SReal)0});
+    sofa::simulation::node::reset(g_root.get());
+}
+
+EMSCRIPTEN_KEEPALIVE double sim_time() { return g_root->getTime(); }
+
 EMSCRIPTEN_KEEPALIVE int sim_num_points() { return (int)g_state->getSize(); }
 EMSCRIPTEN_KEEPALIVE int sim_num_tris() { return (int)g_tris.size() / 3; }
 EMSCRIPTEN_KEEPALIVE int* sim_tris() { return g_tris.data(); }
