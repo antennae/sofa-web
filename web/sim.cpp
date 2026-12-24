@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdio>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -152,6 +153,34 @@ EMSCRIPTEN_KEEPALIVE void sim_pull(int index, double x, double y, double z)
     }
     g_spring->d_stiffness.setValue({(SReal)g_stiffness});
 }
+
+// Cables, for drawing: line segments from each CableConstraint's pull point through its attach points.
+// Returns the number of segments; sim_cables() gives 6 floats per segment.
+static std::vector<float> g_cables;
+EMSCRIPTEN_KEEPALIVE int sim_update_cables()
+{
+    g_cables.clear();
+    for (auto* obj : g_root->getTreeObjects<sofa::core::objectmodel::BaseObject>())
+    {
+        if (obj->getClassName() != "CableConstraint") continue;
+        auto* state = obj->getContext()->getMechanicalState();
+        auto* pull = obj->findData("pullPoint");
+        auto* indices = obj->findData("indices");
+        if (!state || !pull || !indices) continue;
+        float prev[3];
+        if (std::sscanf(pull->getValueString().c_str(), "%f %f %f", &prev[0], &prev[1], &prev[2]) != 3) continue;
+        std::istringstream in(indices->getValueString());
+        for (int i; in >> i;)
+        {
+            if (i < 0 || (sofa::Size)i >= state->getSize()) continue;
+            const float p[3] = {(float)state->getPX(i), (float)state->getPY(i), (float)state->getPZ(i)};
+            g_cables.insert(g_cables.end(), {prev[0], prev[1], prev[2], p[0], p[1], p[2]});
+            std::copy(p, p + 3, prev);
+        }
+    }
+    return (int)g_cables.size() / 6;
+}
+EMSCRIPTEN_KEEPALIVE float* sim_cables() { return g_cables.data(); }
 
 // Set one data field of one component, e.g. ("finger/cable/aCableActuator", "value", "10").
 EMSCRIPTEN_KEEPALIVE int sim_set_data(const char* path, const char* data, const char* value)
