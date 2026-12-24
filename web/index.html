@@ -14,12 +14,24 @@
   #panel { position: fixed; left: 12px; bottom: 12px; display: grid; gap: 6px; }
   #panel label { display: grid; grid-template-columns: 9.5em minmax(90px, 200px) 2.5em; gap: 10px; align-items: center; }
   #panel a { color: #9ec1ff; }
+  #graph { position: fixed; right: 12px; top: 48px; max-height: calc(100% - 64px); max-width: min(340px, 80vw);
+           overflow: auto; background: #14161ad9; border: 1px solid #343944; border-radius: 6px; padding: 6px 10px;
+           scrollbar-color: #4a5060 transparent; scrollbar-width: thin; }
+  @media (max-width: 700px) { #graph { top: 92px; max-height: calc(100% - 210px); } }
+  #graph summary { cursor: pointer; user-select: none; }
+  #graph > details > summary { color: #fff; font-weight: 600; }
+  #graph details details { margin-left: 14px; }
+  #graph .node { color: #ffd08a; font-weight: 600; }
+  #graph .object { margin-left: 28px; white-space: nowrap; }
+  #graph .class { color: #9ec1ff; }
+  #graph .template { opacity: .55; }
 </style>
 <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
 </head>
 <body>
 <div id="hud"><b id="title">SOFA</b> &middot; simulated by SOFA inside this tab &middot; drag the body, drag the background to orbit
   <div id="status">loading…</div></div>
+<div id="graph"><details><summary>Scene graph</summary><div id="graphTree"></div></details></div>
 <div id="panel"><div id="sliders"></div>
   <div>scene: <a href="?scene=diamond">diamond robot</a> &middot; <a href="?scene=finger">soft finger</a> &middot; <a href="?scene=beam">beam</a></div></div>
 <script type="module">
@@ -71,6 +83,26 @@ for (const sl of cfg.sliders ?? []) {
   label.append(sl.label, input, out);
   document.getElementById('sliders').append(label);
 }
+
+// --- scene graph panel: the nodes and components of the running SOFA scene ---
+function graphElement(node) {
+  const details = document.createElement('details'), summary = document.createElement('summary');
+  details.open = true; summary.className = 'node'; summary.innerText = node.name;
+  details.append(summary);
+  for (const o of node.objects) {
+    const row = document.createElement('div'), cls = document.createElement('span');
+    row.className = 'object'; cls.className = 'class'; cls.innerText = o.class;
+    row.append(cls);
+    if (o.template) { const t = document.createElement('span'); t.className = 'template'; t.innerText = `<${o.template}>`; row.append(t); }
+    // names SOFA generated itself ("EulerImplicitSolver1") only repeat the class
+    if (!new RegExp(`^${o.class}\\d*$`).test(o.name)) row.append(' ' + o.name);
+    details.append(row);
+  }
+  for (const child of node.children) details.append(graphElement(child));
+  return details;
+}
+document.getElementById('graphTree').append(graphElement(JSON.parse(sofa.ccall('sim_graph', 'string', [], []))));
+document.querySelector('#graph > details').open = innerWidth >= 900;   // starts folded on small screens
 
 // --- drawn mesh -----------------------------------------------------------
 const nodes = new Float32Array(readPositions());            // simulation nodes: for grabbing

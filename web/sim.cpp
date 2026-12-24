@@ -192,6 +192,47 @@ EMSCRIPTEN_KEEPALIVE void sim_pull(int index, double x, double y, double z)
     g_spring->d_stiffness.setValue({(SReal)g_stiffness});
 }
 
+// The scene graph as JSON: {"name", "objects": [{"name", "class", "template"}], "children": [...]}.
+static std::string jsonString(const std::string& s)
+{
+    std::string out = "\"";
+    for (const char c : s)
+    {
+        if (c == '"' || c == '\\') { out += '\\'; out += c; }
+        else if ((unsigned char)c < 0x20) out += ' ';
+        else out += c;
+    }
+    return out + "\"";
+}
+static void graphJson(sofa::simulation::Node* node, std::string& out)
+{
+    out += "{\"name\":" + jsonString(node->getName()) + ",\"objects\":[";
+    bool first = true;
+    for (const auto& obj : node->object)
+    {
+        if (!first) out += ',';
+        first = false;
+        out += "{\"name\":" + jsonString(obj->getName()) + ",\"class\":" + jsonString(obj->getClassName())
+             + ",\"template\":" + jsonString(obj->getTemplateName()) + "}";
+    }
+    out += "],\"children\":[";
+    first = true;
+    for (const auto& child : node->child)
+    {
+        if (!first) out += ',';
+        first = false;
+        graphJson(child.get(), out);
+    }
+    out += "]}";
+}
+static std::string g_graph;
+EMSCRIPTEN_KEEPALIVE const char* sim_graph()
+{
+    g_graph.clear();
+    graphJson(g_root.get(), g_graph);
+    return g_graph.c_str();
+}
+
 // Cables, for drawing: line segments from each CableConstraint's pull point through its attach points.
 // Returns the number of segments; sim_cables() gives 6 floats per segment.
 static std::vector<float> g_cables;
