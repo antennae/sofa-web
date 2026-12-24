@@ -1,0 +1,18 @@
+# Fetched or copied third-party trees (recreate: see patches/ and configure-wasm.sh)
+emsdk/
+sofa-src/
+plugins/
+deps/
+
+# Build output
+build-wasm/
+web/obj/
+web/dist/
+probe/libsofa_all.a
+probe/probe.js
+probe/probe.wasm
+*.log
+*.rsp
+*.syms
+
+.playwright-mcp/

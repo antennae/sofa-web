@@ -1,0 +1,64 @@
+diff --git a/Sofa/framework/Helper/src/sofa/helper/BackTrace.cpp b/Sofa/framework/Helper/src/sofa/helper/BackTrace.cpp
+index fa865ab2fb..fd23592eb9 100644
+--- a/Sofa/framework/Helper/src/sofa/helper/BackTrace.cpp
++++ b/Sofa/framework/Helper/src/sofa/helper/BackTrace.cpp
+@@ -22,7 +22,7 @@
+ #include <sofa/helper/BackTrace.h>
+ 
+ #include <csignal>
+-#if !defined(WIN32) && !defined(__APPLE__)
++#if !defined(WIN32) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+ #include <execinfo.h>
+ #include <unistd.h>
+ #endif
+@@ -49,7 +49,7 @@ BackTrace::StackTrace BackTrace::getTrace(size_t maxEntries)
+ {
+     BackTrace::StackTrace result;
+ 
+-#if defined(__GNUC__) && !defined(__APPLE__) && !defined(WIN32)
++#if defined(__GNUC__) && !defined(__APPLE__) && !defined(WIN32) && !defined(__EMSCRIPTEN__)
+     void *array[128];
+     int size = backtrace(array, sizeof(array) / sizeof(array[0]));
+     if (size > 0)
+diff --git a/Sofa/framework/Helper/src/sofa/helper/Utils.cpp b/Sofa/framework/Helper/src/sofa/helper/Utils.cpp
+index 21ed54809e..cb61976c12 100644
+--- a/Sofa/framework/Helper/src/sofa/helper/Utils.cpp
++++ b/Sofa/framework/Helper/src/sofa/helper/Utils.cpp
+@@ -38,7 +38,11 @@
+ # include <string.h>            // for strerror()
+ # include <unistd.h>            // for readlink()
+ # include <errno.h>
+-# include <linux/limits.h>      // for PATH_MAX
++# ifdef __EMSCRIPTEN__
++#  include <limits.h>
++# else
++#  include <linux/limits.h>      // for PATH_MAX
++# endif
+ # include <cstdlib>
+ # include <sys/types.h>
+ # include <pwd.h>
+diff --git a/Sofa/framework/Helper/src/sofa/helper/io/Image.cpp b/Sofa/framework/Helper/src/sofa/helper/io/Image.cpp
+index 084bb72c57..f7b460c02f 100644
+--- a/Sofa/framework/Helper/src/sofa/helper/io/Image.cpp
++++ b/Sofa/framework/Helper/src/sofa/helper/io/Image.cpp
+@@ -24,6 +24,7 @@
+ #include <sofa/helper/Factory.inl>
+ #include <cstdio>
+ #include <cstring>
++#include <iterator>
+ 
+ 
+ namespace sofa::helper
+diff --git a/Sofa/framework/Helper/src/sofa/helper/system/FileSystem.cpp b/Sofa/framework/Helper/src/sofa/helper/system/FileSystem.cpp
+index 20ce0b291b..eb1bf27685 100644
+--- a/Sofa/framework/Helper/src/sofa/helper/system/FileSystem.cpp
++++ b/Sofa/framework/Helper/src/sofa/helper/system/FileSystem.cpp
+@@ -534,7 +534,7 @@ bool FileSystem::openFileWithDefaultApplication(const std::string& filename)
+             if (waitpid(pid, &status, 0) != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0)
+                 success = true;
+         }
+-#else
++#elif !defined(__EMSCRIPTEN__)
+         pid_t pid; // points to a buffer that is used to return the process ID of the new child process.
+         const char* argv[] = {"xdg-open", filename.c_str(), nullptr};
+         if (posix_spawn(&pid, "/usr/bin/xdg-open", nullptr, nullptr, const_cast<char* const*>(argv), environ) == 0)
