@@ -195,8 +195,46 @@ document.getElementById('title').innerText = cfg.title ?? title;
 // neither exists here. Plugin lines are dropped (everything compiled in is
 // already available), an OglModel becomes a plain surface mesh that the page
 // draws, and components this build does not have are removed and reported.
-const doc = new DOMParser().parseFromString(sceneText, 'application/xml');
-if (doc.querySelector('parsererror')) fail('The scene file is not valid XML: ' + doc.querySelector('parsererror').textContent.split('\n')[0]);
+const sofaRepo = 'https://raw.githubusercontent.com/sofa-framework/sofa/master/';
+const parseXml = (text, what) => {
+  const parsed = new DOMParser().parseFromString(text, 'application/xml');
+  if (parsed.querySelector('parsererror')) fail(`${what} is not valid XML: ` + parsed.querySelector('parsererror').textContent.split('\n')[0]);
+  return parsed;
+};
+const doc = parseXml(sceneText, 'The scene file');
+
+// <include href="Objects/X.xml" .../> pulls another file into the scene. Same
+// rules as SOFA's own loader: "name" renames the included node, "Child__attr"
+// sets attr on the elements named Child, and any other attribute replaces that
+// attribute wherever the included file already has it. A file whose root is
+// named Group contributes its children instead of itself.
+async function readInclude(href) {
+  const own = provided.get(baseName(href));
+  if (own) return new TextDecoder().decode(own);
+  const places = sceneName === '@local' ? [] : [`./scenes/${href}`];
+  places.push(`${sofaRepo}examples/${href}`, `${sofaRepo}share/${href}`);
+  for (const url of places) {
+    const response = await fetch(url).catch(() => null);
+    if (response?.ok) return response.text();
+  }
+  fail(`The scene includes "${href}", which was not opened with it and is not one of SOFA's stock files. Open it together with the scene.`);
+}
+for (let guard = 0, inc; (inc = doc.querySelector('include')); guard++) {
+  if (guard > 200) fail('The scene\'s include files include each other without end.');
+  const href = inc.getAttribute('href') ?? inc.getAttribute('filename');
+  if (!href) fail('The scene has an <include> without an href.');
+  status.innerText = `reading ${href}…`;
+  const root = doc.importNode(parseXml(await readInclude(href), `The included file "${href}"`).documentElement, true);
+  for (const { name, value } of [...inc.attributes]) {
+    if (name === 'href' || name === 'filename') continue;
+    if (name === 'name') { root.setAttribute('name', value); continue; }
+    const [child, attr] = name.includes('__') ? name.split(/__(.*)/) : [null, name];
+    for (const e of [root, ...root.querySelectorAll('*')])
+      if (child ? e.getAttribute('name') === child : e.hasAttribute(attr)) e.setAttribute(attr, value);
+  }
+  if (['Group', '_Group_', '_Merge_'].includes(root.getAttribute('name'))) inc.replaceWith(...root.childNodes);
+  else inc.replaceWith(root);
+}
 const classOf = (e) => (e.tagName === 'Object' ? e.getAttribute('type') : e.tagName);
 const make = (tag, attrs) => { const e = doc.createElement(tag); for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v); return e; };
 const loaderFor = { obj: 'MeshOBJLoader', stl: 'MeshSTLLoader', vtk: 'MeshVTKLoader', vtu: 'MeshVTKLoader', msh: 'MeshGmshLoader' };
@@ -215,7 +253,16 @@ for (const e of [...doc.querySelectorAll('*')]) {
     // the mesh comes from a loader (src / filename) or from links to its arrays (position, triangles, quads)
     const mesh = source ? { src: source } : (copy('position') && (copy('triangles') || copy('quads')))
       ? { position: copy('position'), triangles: copy('triangles'), quads: copy('quads') } : null;
-    if (mesh) {
+    const ownPoints = [...e.parentNode.children].find((c) => classOf(c) === 'MechanicalObject');
+    if (ownPoints) {
+      // The OglModel sits beside the points it shows (a static obstacle, typically): those points are the visual model.
+      ownPoints.setAttribute('tags', [ownPoints.getAttribute('tags'), 'webVisual'].filter(Boolean).join(' '));
+      if (copy('color')) ownPoints.setAttribute('showColor', copy('color'));
+      if (mesh && ![...e.parentNode.children].some((c) => /Topology(Container)?$/.test(classOf(c) ?? ''))) {
+        if (loader) e.before(make(loader, { name: `${name}_loader`, filename: file }));
+        ownPoints.before(make('MeshTopology', mesh));
+      }
+    } else if (mesh) {
       if (loader) e.before(make(loader, { name: `${name}_loader`, filename: file }));
       e.before(make('MeshTopology', mesh),
                make('MechanicalObject', { name, template: 'Vec3', tags: 'webVisual', showColor: copy('color'),
@@ -276,10 +323,7 @@ if (missing.length) fail(`The scene loads ${missing.length === 1 ? 'a file that 
 
 // --- simulation -----------------------------------------------------------
 const rc = sofa.ccall('sim_load', 'number', ['string', 'number'], [xml, pullStiffness]);
-if (rc) fail({
-  1: 'SOFA could not build the scene from this file.',
-  2: 'There is nothing in this scene that the page can draw: no tetrahedral or hexahedral body, no visual model and no surface mesh.',
-}[rc] ?? `sim_load failed with code ${rc}.`);
+if (rc) fail(rc === 1 ? 'SOFA could not build the scene from this file.' : `sim_load failed with code ${rc}.`);
 const heapFloats = (ptr, n) => sofa.HEAPF32.subarray(ptr >> 2, (ptr >> 2) + n);   // re-read each frame: wasm memory can grow
 // Bodies: the deformable volumes the mouse can grab, each with a copy of its node positions.
 const bodies = Array.from({ length: sofa._sim_num_bodies() }, (_, b) => {
@@ -495,6 +539,83 @@ const drawn = drawables.map(buildMesh);
 const meshes = drawn.map((d) => d.mesh);
 const body = meshes[0];
 
+// --- what SOFA's components draw themselves ---------------------------------
+// Springs, collision shapes, frames, forces and so on, as the scene's display
+// flags ask for them (drawtool.cpp records them every frame).
+const debug = new THREE.Group();
+function growable(make, itemSizes) {           // attribute buffers that are reallocated when a frame needs more room
+  let capacity = 0; const object = make(); object.frustumCulled = false;
+  return { object, attrs: {}, ensure(count) {
+    if (capacity && count <= capacity) return;
+    capacity = Math.max(count, capacity * 2, 64);
+    object.geometry.dispose(); object.geometry = new THREE.BufferGeometry();
+    for (const [name, size] of Object.entries(itemSizes)) {
+      this.attrs[name] = new THREE.BufferAttribute(new Float32Array(capacity * size), size).setUsage(THREE.DynamicDrawUsage);
+      object.geometry.setAttribute(name, this.attrs[name]);
+    }
+  } };
+}
+const debugPoints = growable(() => new THREE.Points(new THREE.BufferGeometry(),
+  new THREE.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true })), { position: 3, color: 3 });
+const debugLines = growable(() => new THREE.LineSegments(new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({ vertexColors: true })), { position: 3, color: 3 });
+const debugTriangles = growable(() => new THREE.Mesh(new THREE.BufferGeometry(),
+  new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })),
+  { position: 3, normal: 3, color: 3 });
+debugTriangles.object.castShadow = debugTriangles.object.receiveShadow = true;
+let debugSpheres = null, sphereCapacity = 0;
+const sphereMatrix = new THREE.Matrix4(), sphereColor = new THREE.Color();
+debug.add(debugPoints.object, debugLines.object, debugTriangles.object);
+const debugBounds = new THREE.Box3();          // of the last frame's primitives
+function updateDebug(withBounds = false) {
+  sofa._sim_draw();
+  if (withBounds) debugBounds.makeEmpty();
+  const v = new THREE.Vector3();
+  // fill position (+normal) and colour attributes from one interleaved array
+  const fill = (target, count, ptr, stride, layout) => {
+    target.ensure(count);
+    const src = heapFloats(ptr, count * stride);
+    for (const [name, offset] of Object.entries(layout)) {
+      const a = target.attrs[name].array;
+      for (let i = 0; i < count; i++) { a[3*i] = src[i*stride + offset]; a[3*i+1] = src[i*stride + offset + 1]; a[3*i+2] = src[i*stride + offset + 2]; }
+      target.attrs[name].needsUpdate = true;
+    }
+    target.object.geometry.setDrawRange(0, count);
+    target.object.visible = count > 0;
+    if (withBounds) for (let i = 0; i < count; i++) debugBounds.expandByPoint(v.set(src[i*stride], src[i*stride+1], src[i*stride+2]));
+    return count;
+  };
+  let total = fill(debugPoints, sofa._sim_draw_num_points(), sofa._sim_draw_points(), 7, { position: 0, color: 3 });
+  total += fill(debugLines, 2 * sofa._sim_draw_num_lines(), sofa._sim_draw_lines(), 7, { position: 0, color: 3 });
+  total += fill(debugTriangles, 3 * sofa._sim_draw_num_triangles(), sofa._sim_draw_triangles(), 10, { position: 0, normal: 3, color: 6 });
+  const nSpheres = sofa._sim_draw_num_spheres();
+  if (nSpheres > sphereCapacity) {
+    if (debugSpheres) { debug.remove(debugSpheres); debugSpheres.dispose(); }
+    sphereCapacity = Math.max(nSpheres, sphereCapacity * 2, 64);
+    debugSpheres = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), new THREE.MeshLambertMaterial(), sphereCapacity);
+    debugSpheres.frustumCulled = false; debugSpheres.castShadow = true; debug.add(debugSpheres);
+  }
+  if (debugSpheres) {
+    const src = heapFloats(sofa._sim_draw_spheres(), 8 * nSpheres);
+    for (let i = 0; i < nSpheres; i++) {
+      const r = src[8*i + 3];
+      debugSpheres.setMatrixAt(i, sphereMatrix.makeScale(r, r, r).setPosition(src[8*i], src[8*i+1], src[8*i+2]));
+      debugSpheres.setColorAt(i, sphereColor.setRGB(src[8*i+4], src[8*i+5], src[8*i+6]));
+      if (withBounds) debugBounds.expandByPoint(v.set(src[8*i], src[8*i+1], src[8*i+2]));
+    }
+    debugSpheres.count = nSpheres; debugSpheres.instanceMatrix.needsUpdate = true;
+    if (debugSpheres.instanceColor) debugSpheres.instanceColor.needsUpdate = true;
+  }
+  return total + nSpheres;
+}
+// A scene with no visual model and display flags that show nothing would be a
+// blank page (as it is a blank window in runSofa): then show the models themselves.
+if (updateDebug(true) === 0 && !drawables.length) {
+  sofa.ccall('sim_set_display_flags', null, ['string'], ['showBehaviorModels showForceFields showCollisionModels showMappings']);
+  if (updateDebug(true) === 0) fail('SOFA built this scene, but nothing in it draws anything: there is no visual model, no body, and no component that shows itself.');
+  addMessage('warning', 'The scene has no visual model and its display flags show nothing, so behaviour models, force fields, collision models and mappings were switched on.');
+}
+
 // --- scene, camera, lights --------------------------------------------------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -509,8 +630,10 @@ scene.add(...meshes);
 // everything that is drawn, at rest: for placing the camera, lights and ground
 const bounds = new THREE.Box3();
 for (const mesh of meshes) { mesh.geometry.computeBoundingBox(); bounds.union(mesh.geometry.boundingBox); mesh.geometry.boundingBox = null; }
+bounds.union(debugBounds);
+scene.add(debug);
 const sphere = bounds.getBoundingSphere(new THREE.Sphere());
-const center = sphere.center.clone(), radius = sphere.radius;
+const center = sphere.center.clone(), radius = sphere.radius || 1;
 const up = new THREE.Vector3(...({ x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] })[cfg.up ?? 'y']);
 // a horizontal direction pair for placing the camera and lights
 const side = Math.abs(up.x) > 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
@@ -539,6 +662,8 @@ scene.add(key, key.target, rim, rim.target);
 let lowest = Infinity;
 for (const { n, verts } of drawables)
   for (let i = 0; i < n; i++) lowest = Math.min(lowest, verts[3*i] * up.x + verts[3*i+1] * up.y + verts[3*i+2] * up.z);
+if (!debugBounds.isEmpty()) lowest = Math.min(lowest, ...[debugBounds.min, debugBounds.max].map((p) => p.dot(up)),
+  ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(i & 1 ? debugBounds.max.x : debugBounds.min.x, i & 2 ? debugBounds.max.y : debugBounds.min.y, i & 4 ? debugBounds.max.z : debugBounds.min.z).dot(up)));
 const groundHeight = lowest - (cfg.groundGap ?? 0.35) * radius;
 const groundAt = center.clone().addScaledVector(up, groundHeight - center.dot(up));
 const upRotation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), up);
@@ -639,6 +764,7 @@ function frame() {
   }
   bodies.forEach((body, b) => body.nodes.set(heapFloats(sofa._sim_body_positions(b), 3 * body.n)));
   drawables.forEach((d, i) => { d.verts.set(heapFloats(sofa._sim_drawable_positions(i), 3 * d.n)); drawn[i].update(); });
+  updateDebug();
   updateCables();
   if (dragged >= 0) {
     grab.position.copy(target);

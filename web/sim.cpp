@@ -44,8 +44,9 @@ struct Body
     Spring* spring;             // mouse spring, stiffness 0 unless this body is being dragged
     std::vector<float> pos;
 };
-// A surface the page draws: a visual model, the boundary of a body that has no
-// visual model, or a free-standing surface such as a static obstacle.
+// A surface the page draws as a solid: a visual model, or the boundary of a
+// body that has no visual model. (Collision shapes, springs and the like are
+// drawn by the components themselves, see drawtool.cpp.)
 struct Drawable
 {
     State* state;
@@ -138,17 +139,8 @@ void collect(sofa::simulation::Node* node)
             g_bodies.push_back({node, state, nullptr, std::vector<float>(3 * state->getSize(), 0.f)});
             if (!hasVisualBelow(node)) addDrawable(state, boundaryOf(topo));
         }
-        else if (isSurface(topo) && (isVisual(state) || !isMapped(node)))
-        {
+        else if (isSurface(topo) && isVisual(state))
             addDrawable(state, surfaceOf(topo));
-            // a free-standing surface (an obstacle, the floor) is drawn in neutral grey
-            if (auto& d = g_drawables.back(); !d.hasColor && !isVisual(state))
-            {
-                const float grey[4] = {0.45f, 0.47f, 0.52f, 1.f};
-                std::copy(grey, grey + 4, d.color);
-                d.hasColor = true;
-            }
-        }
     }
     for (const auto& child : node->child) collect(child.get());
 }
@@ -178,7 +170,7 @@ static void initOnce()
 
 extern "C" {
 
-// 0 on success; 1: SOFA could not build the scene; 2: nothing to draw.
+// 0 on success; 1: SOFA could not build the scene.
 EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
 {
     initOnce();
@@ -212,7 +204,6 @@ EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
         body.spring = dynamic_cast<Spring*>(factory->createObject(body.node, &sd).get());
         if (body.spring) { body.spring->init(); body.spring->bwdInit(); }
     }
-    if (g_drawables.empty()) { std::printf("sim_load: nothing to draw\n"); return 2; }
     return 0;
 }
 
