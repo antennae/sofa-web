@@ -1,6 +1,7 @@
 {
   "title": "Diamond robot (SoftRobots plugin)",
   "up": "z",
+  "smooth": true,
   "camera": [1.0, -1.5, 0.9],
   "pullStiffness": 300,
   "sliders": [

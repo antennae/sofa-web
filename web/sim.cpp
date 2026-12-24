@@ -39,6 +39,9 @@ sofa::core::objectmodel::BaseObject* g_mouse = nullptr;
 Spring* g_spring = nullptr;
 std::vector<float> g_pos;
 std::vector<int> g_tris;
+sofa::core::behavior::BaseMechanicalState* g_visualState = nullptr;   // null: no visual model
+std::vector<float> g_visualPos;
+std::vector<int> g_visualTris;
 double g_stiffness = 0;
 
 // Boundary faces of the volume mesh: faces that belong to exactly one element.
@@ -117,6 +120,25 @@ EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
     sofa::simulation::node::initRoot(g_root.get());
     buildSurface(body);
     g_pos.assign(3 * g_state->getSize(), 0.f);
+
+    // Visual model: a child node of the body named "visu" holding a triangle
+    // mesh mapped onto the body (the role OglModel plays in desktop SOFA).
+    g_visualState = nullptr;
+    g_visualTris.clear();
+    if (auto* visu = bodyNode->getChild("visu"))
+    {
+        auto* topo = visu->getMeshTopology();
+        g_visualState = visu->getMechanicalState();
+        if (topo && g_visualState)
+        {
+            for (const auto& t : topo->getTriangles())
+                g_visualTris.insert(g_visualTris.end(), {(int)t[0], (int)t[1], (int)t[2]});
+            for (const auto& q : topo->getQuads())
+                g_visualTris.insert(g_visualTris.end(), {(int)q[0], (int)q[1], (int)q[2], (int)q[0], (int)q[2], (int)q[3]});
+            g_visualPos.assign(3 * g_visualState->getSize(), 0.f);
+        }
+        if (g_visualTris.empty()) { std::printf("sim_load: node visu has no triangles; drawing the body surface\n"); g_visualState = nullptr; }
+    }
     return 0;
 }
 
@@ -128,6 +150,22 @@ EMSCRIPTEN_KEEPALIVE void sim_step()
 EMSCRIPTEN_KEEPALIVE int sim_num_points() { return (int)g_state->getSize(); }
 EMSCRIPTEN_KEEPALIVE int sim_num_tris() { return (int)g_tris.size() / 3; }
 EMSCRIPTEN_KEEPALIVE int* sim_tris() { return g_tris.data(); }
+
+// Visual model (0 points when the scene has none).
+EMSCRIPTEN_KEEPALIVE int sim_visual_num_points() { return g_visualState ? (int)g_visualState->getSize() : 0; }
+EMSCRIPTEN_KEEPALIVE int sim_visual_num_tris() { return (int)g_visualTris.size() / 3; }
+EMSCRIPTEN_KEEPALIVE int* sim_visual_tris() { return g_visualTris.data(); }
+EMSCRIPTEN_KEEPALIVE float* sim_visual_positions()
+{
+    const auto n = g_visualState ? g_visualState->getSize() : 0;
+    for (sofa::Size i = 0; i < n; ++i)
+    {
+        g_visualPos[3 * i] = (float)g_visualState->getPX(i);
+        g_visualPos[3 * i + 1] = (float)g_visualState->getPY(i);
+        g_visualPos[3 * i + 2] = (float)g_visualState->getPZ(i);
+    }
+    return g_visualPos.data();
+}
 
 EMSCRIPTEN_KEEPALIVE float* sim_positions()
 {

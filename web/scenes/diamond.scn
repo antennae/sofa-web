@@ -23,5 +23,13 @@
       <CableConstraint template="Vec3" name="east" indices="4" pullPoint="10 0 30" valueType="displacement" value="0"/>
       <BarycentricMapping mapForces="false" mapMasses="false"/>
     </Node>
+    <!-- Visual model: the SoftRobots example has none; diamond_visual.stl is the tetrahedral
+         surface, Loop-subdivided by tools/make_visual.py, carried by the tetrahedra -->
+    <Node name="visu">
+      <MeshSTLLoader name="loader" filename="diamond_visual.stl"/>
+      <MeshTopology src="@loader"/>
+      <MechanicalObject template="Vec3" rx="90" dz="35"/>
+      <BarycentricMapping isMechanical="false"/>
+    </Node>
   </Node>
 </Node>

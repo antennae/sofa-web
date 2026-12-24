@@ -49,8 +49,17 @@ const readPositions = () => {
   const p = sofa._sim_positions() >> 2;          // re-read each frame: wasm memory can grow
   return sofa.HEAPF32.subarray(p, p + 3 * nPoints);
 };
-const trisPtr = sofa._sim_tris() >> 2;
-const tris = new Uint32Array(sofa.HEAP32.subarray(trisPtr, trisPtr + 3 * nTris));   // node indices, 3 per triangle
+// What is drawn: the scene's visual model if it has one, else the surface of the simulation mesh.
+const hasVisual = sofa._sim_visual_num_points() > 0;
+const nVerts = hasVisual ? sofa._sim_visual_num_points() : nPoints;
+const nFaces = hasVisual ? sofa._sim_visual_num_tris() : nTris;
+const readVerts = () => {
+  if (!hasVisual) return readPositions();
+  const p = sofa._sim_visual_positions() >> 2;
+  return sofa.HEAPF32.subarray(p, p + 3 * nVerts);
+};
+const trisPtr = (hasVisual ? sofa._sim_visual_tris() : sofa._sim_tris()) >> 2;
+const tris = new Uint32Array(sofa.HEAP32.subarray(trisPtr, trisPtr + 3 * nFaces));   // vertex indices, 3 per triangle
 
 const setData = (path, data, value) =>
   sofa.ccall('sim_set_data', 'number', ['string', 'string', 'string'], [path, data, String(value)]);
@@ -63,48 +72,59 @@ for (const sl of cfg.sliders ?? []) {
   document.getElementById('sliders').append(label);
 }
 
-// --- body mesh ------------------------------------------------------------
-// One vertex per triangle corner, so that sharp edges stay sharp while smooth
-// regions shade smoothly: a corner's normal averages the faces around its node
-// whose rest normals are within the crease angle of this face.
-const nodes = new Float32Array(readPositions());            // current node positions
-const cornerPos = new Float32Array(9 * nTris), cornerNormal = new Float32Array(9 * nTris);
-const faceNormal = new Float32Array(3 * nTris);
-function updateFaceNormals() {
-  for (let f = 0; f < nTris; f++) {
-    const a = 3 * tris[3*f], b = 3 * tris[3*f+1], c = 3 * tris[3*f+2];
-    const ux = nodes[b] - nodes[a], uy = nodes[b+1] - nodes[a+1], uz = nodes[b+2] - nodes[a+2];
-    const vx = nodes[c] - nodes[a], vy = nodes[c+1] - nodes[a+1], vz = nodes[c+2] - nodes[a+2];
-    let x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
-    const l = Math.hypot(x, y, z) || 1;
-    faceNormal[3*f] = x / l; faceNormal[3*f+1] = y / l; faceNormal[3*f+2] = z / l;
-  }
-}
-updateFaceNormals();
-const facesOfNode = Array.from({ length: nPoints }, () => []);
-for (let f = 0; f < nTris; f++) for (let k = 0; k < 3; k++) facesOfNode[tris[3*f+k]].push(f);
-const creaseCos = Math.cos(THREE.MathUtils.degToRad(cfg.creaseAngle ?? 40));
-const smoothWith = [];                                       // per corner: faces to average
-for (let f = 0; f < nTris; f++) for (let k = 0; k < 3; k++)
-  smoothWith.push(facesOfNode[tris[3*f+k]].filter((g) =>
-    faceNormal[3*f] * faceNormal[3*g] + faceNormal[3*f+1] * faceNormal[3*g+1] + faceNormal[3*f+2] * faceNormal[3*g+2] >= creaseCos));
-function updateBodyMesh() {
+// --- drawn mesh -----------------------------------------------------------
+const nodes = new Float32Array(readPositions());            // simulation nodes: for grabbing
+const verts = hasVisual ? new Float32Array(readVerts()) : nodes;   // drawn vertices
+const geometry = new THREE.BufferGeometry();
+let updateBodyMesh;
+if (cfg.smooth) {
+  // Smooth surface: shared vertices, normals averaged over all faces around each vertex.
+  const posAttr = new THREE.BufferAttribute(verts, 3).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', posAttr);
+  geometry.setIndex(new THREE.BufferAttribute(tris, 1));
+  updateBodyMesh = () => { posAttr.needsUpdate = true; geometry.computeVertexNormals(); };
+} else {
+  // Surface with sharp edges: one vertex per triangle corner. A corner's normal
+  // averages the faces around its vertex whose rest normals are within the
+  // crease angle of this face, so flat sides stay flat and edges stay crisp.
+  const cornerPos = new Float32Array(9 * nFaces), cornerNormal = new Float32Array(9 * nFaces);
+  const faceNormal = new Float32Array(3 * nFaces);
+  const updateFaceNormals = () => {
+    for (let f = 0; f < nFaces; f++) {
+      const a = 3 * tris[3*f], b = 3 * tris[3*f+1], c = 3 * tris[3*f+2];
+      const ux = verts[b] - verts[a], uy = verts[b+1] - verts[a+1], uz = verts[b+2] - verts[a+2];
+      const vx = verts[c] - verts[a], vy = verts[c+1] - verts[a+1], vz = verts[c+2] - verts[a+2];
+      const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+      const l = Math.hypot(x, y, z) || 1;
+      faceNormal[3*f] = x / l; faceNormal[3*f+1] = y / l; faceNormal[3*f+2] = z / l;
+    }
+  };
   updateFaceNormals();
-  for (let c = 0; c < 3 * nTris; c++) {
-    const n = 3 * tris[c];
-    cornerPos[3*c] = nodes[n]; cornerPos[3*c+1] = nodes[n+1]; cornerPos[3*c+2] = nodes[n+2];
-    let x = 0, y = 0, z = 0;
-    for (const g of smoothWith[c]) { x += faceNormal[3*g]; y += faceNormal[3*g+1]; z += faceNormal[3*g+2]; }
-    const l = Math.hypot(x, y, z) || 1;
-    cornerNormal[3*c] = x / l; cornerNormal[3*c+1] = y / l; cornerNormal[3*c+2] = z / l;
-  }
+  const facesOfVert = Array.from({ length: nVerts }, () => []);
+  for (let f = 0; f < nFaces; f++) for (let k = 0; k < 3; k++) facesOfVert[tris[3*f+k]].push(f);
+  const creaseCos = Math.cos(THREE.MathUtils.degToRad(cfg.creaseAngle ?? 40));
+  const smoothWith = [];                                     // per corner: faces to average
+  for (let f = 0; f < nFaces; f++) for (let k = 0; k < 3; k++)
+    smoothWith.push(facesOfVert[tris[3*f+k]].filter((g) =>
+      faceNormal[3*f] * faceNormal[3*g] + faceNormal[3*f+1] * faceNormal[3*g+1] + faceNormal[3*f+2] * faceNormal[3*g+2] >= creaseCos));
+  const posAttr = new THREE.BufferAttribute(cornerPos, 3).setUsage(THREE.DynamicDrawUsage);
+  const normalAttr = new THREE.BufferAttribute(cornerNormal, 3).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('normal', normalAttr);
+  updateBodyMesh = () => {
+    updateFaceNormals();
+    for (let c = 0; c < 3 * nFaces; c++) {
+      const n = 3 * tris[c];
+      cornerPos[3*c] = verts[n]; cornerPos[3*c+1] = verts[n+1]; cornerPos[3*c+2] = verts[n+2];
+      let x = 0, y = 0, z = 0;
+      for (const g of smoothWith[c]) { x += faceNormal[3*g]; y += faceNormal[3*g+1]; z += faceNormal[3*g+2]; }
+      const l = Math.hypot(x, y, z) || 1;
+      cornerNormal[3*c] = x / l; cornerNormal[3*c+1] = y / l; cornerNormal[3*c+2] = z / l;
+    }
+    posAttr.needsUpdate = normalAttr.needsUpdate = true;
+  };
 }
 updateBodyMesh();
-const geometry = new THREE.BufferGeometry();
-const posAttr = new THREE.BufferAttribute(cornerPos, 3).setUsage(THREE.DynamicDrawUsage);
-const normalAttr = new THREE.BufferAttribute(cornerNormal, 3).setUsage(THREE.DynamicDrawUsage);
-geometry.setAttribute('position', posAttr);
-geometry.setAttribute('normal', normalAttr);
 const body = new THREE.Mesh(geometry, new THREE.MeshPhysicalMaterial(
   { color: new THREE.Color(cfg.color ?? '#e9965a'), roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.5,
     sheen: 0.4, sheenColor: 0xffe2c4, side: THREE.DoubleSide }));
@@ -200,10 +220,10 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   geometry.computeBoundingSphere();
   const hit = raycaster.intersectObject(body)[0];
   if (!hit) return;
-  // grab the node of the hit triangle nearest to the hit point
+  // grab the simulation node nearest to the hit point
   const v = new THREE.Vector3(); let best = Infinity;
-  for (let k = 0; k < 3; k++) {
-    const node = tris[3 * hit.faceIndex + k], d = nodeAt(node, v).distanceToSquared(hit.point);
+  for (let node = 0; node < nPoints; node++) {
+    const d = nodeAt(node, v).distanceToSquared(hit.point);
     if (d < best) { best = d; dragged = node; }
   }
   dragPlane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), hit.point);
@@ -231,14 +251,15 @@ function frame() {
   sofa._sim_step();
   stepMs += (performance.now() - t0 - stepMs) * 0.05;
   nodes.set(readPositions());
-  updateBodyMesh(); posAttr.needsUpdate = normalAttr.needsUpdate = true;
+  if (hasVisual) verts.set(readVerts());
+  updateBodyMesh();
   updateCables();
   if (dragged >= 0) {
     grab.position.copy(target);
     rope.geometry.setFromPoints([target, nodeAt(dragged)]);
   }
   if (++frames % 20 === 0)
-    status.innerText = `${nPoints} nodes, ${nTris} surface triangles, ${stepMs.toFixed(1)} ms per step`;
+    status.innerText = `${nPoints} simulation nodes, ${nFaces} drawn triangles, ${stepMs.toFixed(1)} ms per step`;
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
