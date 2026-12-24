@@ -16,6 +16,7 @@
 #include <emscripten/emscripten.h>
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <cstdio>
 #include <map>
 #include <sstream>
@@ -75,18 +76,21 @@ void buildSurface(BaseMeshTopology* topo)
 }
 } // namespace
 
+static void initOnce()
+{
+    static bool once = false;
+    if (once) return;
+    sofa::simulation::common::init();
+    sofa::simulation::graph::init();
+    registerAllComponents(sofa::core::ObjectFactory::getInstance());
+    once = true;
+}
+
 extern "C" {
 
 EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
 {
-    static bool once = false;
-    if (!once)
-    {
-        sofa::simulation::common::init();
-        sofa::simulation::graph::init();
-        registerAllComponents(sofa::core::ObjectFactory::getInstance());
-        once = true;
-    }
+    initOnce();
     g_root = sofa::simulation::SceneLoaderXML::loadFromMemory("scene.scn", xml);
     if (!g_root) { std::printf("sim_load: scene did not load\n"); return 1; }
 
@@ -121,25 +125,43 @@ EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
     buildSurface(body);
     g_pos.assign(3 * g_state->getSize(), 0.f);
 
-    // Visual model: a child node of the body named "visu" holding a triangle
-    // mesh mapped onto the body (the role OglModel plays in desktop SOFA).
+    // Visual model: the first node below the body that holds a surface mesh
+    // (triangles or quads, no volume elements) with its own points and a
+    // mapping onto the body. This is the role OglModel plays in desktop SOFA.
     g_visualState = nullptr;
     g_visualTris.clear();
-    if (auto* visu = bodyNode->getChild("visu"))
+    std::function<sofa::simulation::Node*(sofa::simulation::Node*)> findVisual = [&](sofa::simulation::Node* parent) -> sofa::simulation::Node*
+    {
+        for (const auto& child : parent->child)
+        {
+            auto* topo = child->getMeshTopology();
+            const bool mapped = child->mechanicalMapping.get() != nullptr || !child->mapping.empty();
+            if (topo && mapped && child->getMechanicalState()
+                && topo->getNbTriangles() + topo->getNbQuads() > 0 && topo->getNbTetrahedra() + topo->getNbHexahedra() == 0)
+                return child.get();
+            if (auto* found = findVisual(child.get())) return found;
+        }
+        return nullptr;
+    };
+    if (auto* visu = findVisual(bodyNode))
     {
         auto* topo = visu->getMeshTopology();
         g_visualState = visu->getMechanicalState();
-        if (topo && g_visualState)
-        {
-            for (const auto& t : topo->getTriangles())
-                g_visualTris.insert(g_visualTris.end(), {(int)t[0], (int)t[1], (int)t[2]});
-            for (const auto& q : topo->getQuads())
-                g_visualTris.insert(g_visualTris.end(), {(int)q[0], (int)q[1], (int)q[2], (int)q[0], (int)q[2], (int)q[3]});
-            g_visualPos.assign(3 * g_visualState->getSize(), 0.f);
-        }
-        if (g_visualTris.empty()) { std::printf("sim_load: node visu has no triangles; drawing the body surface\n"); g_visualState = nullptr; }
+        for (const auto& t : topo->getTriangles())
+            g_visualTris.insert(g_visualTris.end(), {(int)t[0], (int)t[1], (int)t[2]});
+        for (const auto& q : topo->getQuads())
+            g_visualTris.insert(g_visualTris.end(), {(int)q[0], (int)q[1], (int)q[2], (int)q[0], (int)q[2], (int)q[3]});
+        g_visualPos.assign(3 * g_visualState->getSize(), 0.f);
     }
     return 0;
+}
+
+// Whether a component class exists in this build (the page uses it to tell the
+// user which components of a scene are not available).
+EMSCRIPTEN_KEEPALIVE int sim_has_component(const char* className)
+{
+    initOnce();
+    return sofa::core::ObjectFactory::getInstance()->hasCreator(className) ? 1 : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE void sim_step()

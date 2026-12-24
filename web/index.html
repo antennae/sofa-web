@@ -14,6 +14,17 @@
   #panel { position: fixed; left: 12px; bottom: 12px; display: grid; gap: 6px; }
   #panel label { display: grid; grid-template-columns: 9.5em minmax(90px, 200px) 2.5em; gap: 10px; align-items: center; }
   #panel a { color: #9ec1ff; }
+  #open { background: none; border: 0; padding: 0; color: #9ec1ff; font: inherit; text-decoration: underline; cursor: pointer; }
+  #log { position: fixed; left: 12px; top: 52px; max-width: min(560px, calc(100vw - 24px)); display: none;
+         background: #14161ad9; border: 1px solid #343944; border-radius: 6px; padding: 4px 10px; }
+  #log summary { cursor: pointer; user-select: none; }
+  #log summary.error { color: #ff7a66; } #log summary.warning { color: #ffa94d; }
+  #logList { max-height: 40vh; overflow: auto; margin-top: 4px; scrollbar-color: #4a5060 transparent; scrollbar-width: thin; }
+  #logList .line { white-space: pre-wrap; overflow-wrap: anywhere; padding: 3px 0 3px 8px; margin: 3px 0; border-left: 3px solid #ffa94d; }
+  #logList .line.error { border-left-color: #e0523f; }
+  #dropHint { position: fixed; inset: 0; display: none; place-items: center; background: #1b1d22cc; z-index: 20; pointer-events: none; }
+  #dropHint div { border: 2px dashed #9ec1ff; border-radius: 10px; padding: 28px 36px; font-size: 16px; color: #fff; }
+  @media (max-width: 700px) { #log { top: 96px; } }
   #controls { display: flex; gap: 6px; align-items: center; }
   #controls button { background: #2a2e38; color: inherit; border: 1px solid #444a58; border-radius: 4px; padding: 3px 12px;
                      font: inherit; cursor: pointer; min-width: 4.5em; }
@@ -78,7 +89,11 @@
   <div id="controls"><button id="play" title="Space">Pause</button><button id="step" title="One time step">Step</button><button id="reset" title="Back to the initial state">Reset</button>
     <span id="clock"></span></div>
   <div id="sliders"></div>
-  <div>scene: <a href="?scene=diamond">diamond robot</a> &middot; <a href="?scene=finger">soft finger</a> &middot; <a href="?scene=beam">beam</a></div></div>
+  <div>scene: <a href="?scene=diamond">diamond robot</a> &middot; <a href="?scene=finger">soft finger</a> &middot; <a href="?scene=beam">beam</a>
+    &middot; <button id="open" title="A SOFA .scn (XML) file and the mesh files it loads. You can also drop them on the page.">Open scene…</button>
+    <input id="picker" type="file" multiple hidden></div></div>
+<details id="log"><summary id="logSummary">Messages</summary><div id="logList"></div></details>
+<div id="dropHint"><div>Drop a SOFA .scn file together with its mesh files</div></div>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
@@ -87,20 +102,162 @@ import createSofa from './dist/sofa.js';
 const status = document.getElementById('status');
 const params = new URLSearchParams(location.search);
 const sceneName = params.get('scene') ?? 'diamond';
-// Optional scenes/<name>.json: title, up axis, mouse spring stiffness, sliders bound to scene data.
-const cfgResponse = await fetch(`./scenes/${sceneName}.json`);
-const cfg = cfgResponse.ok ? await cfgResponse.json() : {};
+const baseName = (path) => path.split(/[\\/]/).pop();
+
+// --- opening your own scene ---------------------------------------------------
+// Dropped or picked files are kept in the browser (IndexedDB) and the page
+// reloads with ?scene=@local, so every scene starts in a fresh SOFA instance.
+const localStore = () => new Promise((resolve, reject) => {
+  const open = indexedDB.open('sofa-demo', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('scene');
+  open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error);
+});
+const storeRequest = async (mode, run) => {
+  const db = await localStore();
+  return new Promise((resolve, reject) => {
+    const request = run(db.transaction('scene', mode).objectStore('scene'));
+    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+  });
+};
+async function openFiles(fileList) {
+  const files = await Promise.all([...fileList].map(async (f) => ({ name: f.name, data: await f.arrayBuffer() })));
+  if (!files.length) return;
+  await storeRequest('readwrite', (store) => store.put(files, 'current'));
+  location.search = '?scene=@local';
+}
+const picker = document.getElementById('picker'), dropHint = document.getElementById('dropHint');
+document.getElementById('open').onclick = () => picker.click();
+picker.onchange = () => openFiles(picker.files);
+addEventListener('dragover', (e) => { e.preventDefault(); dropHint.style.display = 'grid'; });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) dropHint.style.display = 'none'; });
+addEventListener('drop', (e) => { e.preventDefault(); dropHint.style.display = 'none'; openFiles(e.dataTransfer.files); });
+
+// --- messages: what SOFA prints, kept for the Messages panel -------------------
+const messages = [];
+const logBox = document.getElementById('log'), logList = document.getElementById('logList'), logSummary = document.getElementById('logSummary');
+function addMessage(level, text) {
+  messages.push({ level, text });
+  const errors = messages.filter((m) => m.level === 'error').length, warnings = messages.filter((m) => m.level === 'warning').length;
+  logSummary.innerText = `Messages: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}`;
+  logSummary.className = errors ? 'error' : warnings ? 'warning' : '';
+  logList.append(Object.assign(document.createElement('div'), { className: 'line ' + level, innerText: text }));
+  logBox.style.display = 'block';
+}
+const sofaPrint = (line) => {
+  console.log(line);
+  // not a problem in a browser: there is no executable on disk to locate
+  if (line.includes('computeExecutablePath') || line.includes('already registered in the ObjectFactory')) return;
+  const level = /\[(ERROR|FATAL)\]/.test(line) ? 'error' : /\[WARNING\]/.test(line) ? 'warning' : null;
+  if (level) addMessage(level, line.replace(/\x1b\[[0-9;]*m/g, ''));
+  else if (messages.length && line.trim() && !/^\[(INFO|DEPRECATED|SUGGESTION)\]/.test(line)) {   // continuation of the previous message
+    messages.at(-1).text += '\n' + line; logList.lastChild.innerText = messages.at(-1).text;
+  }
+};
+// A scene that cannot be shown: say why, keep "Open scene…" usable, and stop.
+function fail(reason) {
+  addMessage('error', reason);
+  status.innerText = 'The scene could not be loaded. See Messages.';
+  logBox.open = true;
+  document.getElementById('controls').style.display = 'none';
+  document.getElementById('graph').style.display = 'none';
+  throw new Error(reason);
+}
+
+// --- scene source: a built-in scene from ./scenes/, or the files the visitor opened ---
+const sofa = await createSofa({ print: sofaPrint, printErr: sofaPrint });
+let sceneText, cfg = {}, title = sceneName;
+const provided = new Map();                              // file name -> bytes, for an opened scene
+if (sceneName === '@local') {
+  const files = (await storeRequest('readonly', (store) => store.get('current'))) ?? [];
+  for (const f of files) provided.set(f.name, new Uint8Array(f.data));
+  const python = files.find((f) => /\.(py|pyscn)$/i.test(f.name));
+  const sceneFile = files.find((f) => /\.(scn|xml)$/i.test(f.name));
+  if (!sceneFile) fail(python
+    ? `"${python.name}" is a Python scene. This page runs SOFA without Python, so it needs the scene as an XML .scn file.`
+    : 'No scene file was opened. Open a SOFA .scn (XML) file together with the mesh files it loads.');
+  sceneText = new TextDecoder().decode(sceneFile.data);
+  title = sceneFile.name;
+  const sidecar = files.find((f) => f.name === sceneFile.name.replace(/\.[^.]+$/, '.json'));
+  if (sidecar) try { cfg = JSON.parse(new TextDecoder().decode(sidecar.data)); } catch { addMessage('warning', `${sidecar.name} is not valid JSON and was ignored.`); }
+} else {
+  const response = await fetch(`./scenes/${sceneName}.scn`);
+  if (!response.ok) fail(`There is no built-in scene called "${sceneName}".`);
+  sceneText = await response.text();
+  // Optional scenes/<name>.json: title, up axis, mouse spring stiffness, sliders bound to scene data.
+  const cfgResponse = await fetch(`./scenes/${sceneName}.json`);
+  if (cfgResponse.ok) cfg = await cfgResponse.json();
+}
 const pullStiffness = Number(params.get('k') ?? cfg.pullStiffness ?? 500);
-document.getElementById('title').innerText = cfg.title ?? sceneName;
+document.getElementById('title').innerText = cfg.title ?? title;
+
+// --- adapting a desktop scene to this build ------------------------------------
+// Desktop scenes name plugins to load and OpenGL components to draw with;
+// neither exists here. Plugin lines are dropped (everything compiled in is
+// already available), an OglModel becomes a plain surface mesh that the page
+// draws, and components this build does not have are removed and reported.
+const doc = new DOMParser().parseFromString(sceneText, 'application/xml');
+if (doc.querySelector('parsererror')) fail('The scene file is not valid XML: ' + doc.querySelector('parsererror').textContent.split('\n')[0]);
+const classOf = (e) => (e.tagName === 'Object' ? e.getAttribute('type') : e.tagName);
+const make = (tag, attrs) => { const e = doc.createElement(tag); for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v); return e; };
+const loaderFor = { obj: 'MeshOBJLoader', stl: 'MeshSTLLoader', vtk: 'MeshVTKLoader', vtu: 'MeshVTKLoader', msh: 'MeshGmshLoader' };
+const unavailable = new Set();
+for (const e of [...doc.querySelectorAll('*')]) {
+  if (e.tagName === 'Node' || !e.parentNode) continue;
+  const cls = classOf(e);
+  if (cls === 'RequiredPlugin') { e.remove(); continue; }
+  if (['OglModel', 'VisualModel', 'VisualModelImpl'].includes(cls)) {
+    const name = e.getAttribute('name') ?? 'visual', file = e.getAttribute('filename') ?? e.getAttribute('fileMesh');
+    const loader = file && loaderFor[file.split('.').pop().toLowerCase()];
+    const source = loader ? `@${name}_loader` : e.getAttribute('src');
+    if (source) {
+      const copy = (k) => e.getAttribute(k);
+      if (loader) e.before(make(loader, { name: `${name}_loader`, filename: file }));
+      e.before(make('MeshTopology', { src: source }),
+               make('MechanicalObject', { name, template: 'Vec3', translation: copy('translation'), rotation: copy('rotation'),
+                                          scale: copy('scale'), scale3d: copy('scale3d') }));
+      // the mapping that carried the OglModel now only has to move points for display
+      for (const m of e.parentNode.children) if (/Mapping$/.test(classOf(m) ?? '') && !m.hasAttribute('isMechanical')) m.setAttribute('isMechanical', 'false');
+    } else addMessage('warning', `Visual model "${name}" has no mesh of its own, so the simulation mesh is drawn in its place.`);
+    e.remove(); continue;
+  }
+  if (cls && !sofa.ccall('sim_has_component', 'number', ['string'], [cls])) { unavailable.add(cls); e.remove(); }
+}
+if (unavailable.size) addMessage('warning',
+  `Not available in this build, removed from the scene: ${[...unavailable].join(', ')}. ` +
+  'OpenGL and lighting components do not matter here; if a solver, force field or constraint is in this list the robot will not behave as on the desktop.');
+const xml = new XMLSerializer().serializeToString(doc);
+// Up axis, unless the scene's .json says: against gravity.
+if (!cfg.up) {
+  const g = (doc.documentElement.getAttribute('gravity') ?? '0 -9.81 0').trim().split(/\s+/).map(Number);
+  const k = g.map(Math.abs).indexOf(Math.max(...g.map(Math.abs)));
+  if (g[k] < 0) cfg.up = 'xyz'[k];
+}
+
+// Files the scene names (meshes) go into the module's in-memory file system, at the path the scene uses.
+const missing = [];
+for (const e of doc.querySelectorAll('[filename]')) {
+  const path = e.getAttribute('filename');
+  let bytes = provided.get(baseName(path));
+  if (!bytes && sceneName !== '@local') {
+    const response = await fetch(`./scenes/${path}`);
+    if (response.ok) bytes = new Uint8Array(await response.arrayBuffer());
+  }
+  if (!bytes) { missing.push(path); continue; }
+  const dirs = path.split('/').slice(0, -1);
+  dirs.forEach((_, i) => { try { sofa.FS.mkdir(dirs.slice(0, i + 1).join('/')); } catch { /* exists */ } });
+  sofa.FS.writeFile(path, bytes);
+}
+if (missing.length) fail(`The scene loads ${missing.length === 1 ? 'a file that was' : 'files that were'} not opened with it: ${missing.join(', ')}. ` +
+  'Open the scene and these files together (select them all, or drop them all at once).');
 
 // --- simulation -----------------------------------------------------------
-const sofa = await createSofa({ print: (s) => console.log(s), printErr: (s) => console.warn(s) });
-const xml = await (await fetch(`./scenes/${sceneName}.scn`)).text();
-// Files the scene names (meshes) go into the module's in-memory file system.
-for (const [, file] of xml.matchAll(/filename="([^"]+)"/g))
-  sofa.FS.writeFile(file, new Uint8Array(await (await fetch(`./scenes/${file}`)).arrayBuffer()));
 const rc = sofa.ccall('sim_load', 'number', ['string', 'number'], [xml, pullStiffness]);
-if (rc) { status.innerText = `scene "${sceneName}" failed to load (code ${rc}); see console`; throw new Error('sim_load'); }
+if (rc) fail({
+  1: 'SOFA could not build the scene from this file.',
+  2: 'The scene has no tetrahedral or hexahedral body. This page draws and grabs volume meshes only, so beam, shell and rigid-only scenes are not supported yet.',
+  3: 'The body has no MechanicalObject next to its mesh, so there is nothing to simulate.',
+  4: 'The mouse spring could not be attached to the body (it needs a Vec3 MechanicalObject).',
+}[rc] ?? `sim_load failed with code ${rc}.`);
 const nPoints = sofa._sim_num_points(), nTris = sofa._sim_num_tris();
 const readPositions = () => {
   const p = sofa._sim_positions() >> 2;          // re-read each frame: wasm memory can grow
