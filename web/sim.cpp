@@ -1,8 +1,8 @@
 // SOFA in the browser: a small C API around one scene, called from JavaScript.
 //  - sim_load(xml): build the scene, add the mouse spring, init
 //  - sim_step(): one time step
-//  - sim_positions()/sim_tris(): surface mesh of the deformable body
-//  - sim_pull(i,x,y,z)/sim_release(): drag node i towards a point
+//  - sim_drawable_*(): the surfaces to draw (visual models, body boundaries, obstacles)
+//  - sim_body_*(), sim_pull(b,i,x,y,z)/sim_release(): grab node i of body b
 #include <sofa/core/ObjectFactory.h>
 #include <sofa/core/behavior/BaseMechanicalState.h>
 #include <sofa/core/topology/BaseMeshTopology.h>
@@ -34,19 +34,42 @@ namespace
 // recomputeIndices() is protected in SOFA; reach it through a member pointer.
 struct SpringAccess : Spring { using Spring::recomputeIndices; };
 
+using State = sofa::core::behavior::BaseMechanicalState;
+
+// A deformable body that can be grabbed: a volume mesh with its own Vec3 points.
+struct Body
+{
+    sofa::simulation::Node* node;
+    State* state;
+    Spring* spring;             // mouse spring, stiffness 0 unless this body is being dragged
+    std::vector<float> pos;
+};
+// A surface the page draws: a visual model, the boundary of a body that has no
+// visual model, or a free-standing surface such as a static obstacle.
+struct Drawable
+{
+    State* state;
+    std::vector<int> tris;
+    std::vector<float> pos;
+    float color[4];
+    bool hasColor;
+};
+
 sofa::simulation::Node::SPtr g_root;
-sofa::core::behavior::BaseMechanicalState* g_state = nullptr;
 sofa::core::objectmodel::BaseObject* g_mouse = nullptr;
-Spring* g_spring = nullptr;
-std::vector<float> g_pos;
-std::vector<int> g_tris;
-sofa::core::behavior::BaseMechanicalState* g_visualState = nullptr;   // null: no visual model
-std::vector<float> g_visualPos;
-std::vector<int> g_visualTris;
+std::vector<Body> g_bodies;
+std::vector<Drawable> g_drawables;
 double g_stiffness = 0;
 
-// Boundary faces of the volume mesh: faces that belong to exactly one element.
-void buildSurface(BaseMeshTopology* topo)
+bool isVec3(State* s) { return s && s->getTemplateName().rfind("Vec3", 0) == 0; }
+bool isVolume(BaseMeshTopology* t) { return t && t->getNbTetrahedra() + t->getNbHexahedra() > 0; }
+bool isSurface(BaseMeshTopology* t) { return t && !isVolume(t) && t->getNbTriangles() + t->getNbQuads() > 0; }
+bool isMapped(sofa::simulation::Node* n) { return n->mechanicalMapping.get() != nullptr || !n->mapping.empty(); }
+// The page marks the points of a converted OglModel with this tag.
+bool isVisual(State* s) { return s->hasTag(sofa::core::objectmodel::Tag("webVisual")); }
+
+// Boundary faces of a volume mesh: faces that belong to exactly one element.
+std::vector<int> boundaryOf(BaseMeshTopology* topo)
 {
     std::map<std::vector<int>, std::vector<int>> faces; // sorted key -> ordered face, erased when seen twice
     auto add = [&](std::vector<int> f) {
@@ -67,12 +90,79 @@ void buildSurface(BaseMeshTopology* topo)
         static const int q[6][4] = {{0,3,2,1},{4,5,6,7},{0,1,5,4},{1,2,6,5},{2,3,7,6},{3,0,4,7}};
         for (const auto& f : q) add({(int)h[f[0]], (int)h[f[1]], (int)h[f[2]], (int)h[f[3]]});
     }
-    g_tris.clear();
+    std::vector<int> tris;
     for (const auto& [key, f] : faces)
     {
-        g_tris.insert(g_tris.end(), {f[0], f[1], f[2]});
-        if (f.size() == 4) g_tris.insert(g_tris.end(), {f[0], f[2], f[3]});
+        tris.insert(tris.end(), {f[0], f[1], f[2]});
+        if (f.size() == 4) tris.insert(tris.end(), {f[0], f[2], f[3]});
     }
+    return tris;
+}
+
+std::vector<int> surfaceOf(BaseMeshTopology* topo)
+{
+    std::vector<int> tris;
+    for (const auto& t : topo->getTriangles()) tris.insert(tris.end(), {(int)t[0], (int)t[1], (int)t[2]});
+    for (const auto& q : topo->getQuads()) tris.insert(tris.end(), {(int)q[0], (int)q[1], (int)q[2], (int)q[0], (int)q[2], (int)q[3]});
+    return tris;
+}
+
+void addDrawable(State* state, std::vector<int> tris)
+{
+    Drawable d{state, std::move(tris), std::vector<float>(3 * state->getSize(), 0.f), {0, 0, 0, 0}, false};
+    // colour of the OglModel this came from, which the page stores in showColor
+    if (auto* color = state->findData("showColor"); color && color->isSet() && isVisual(state))
+        d.hasColor = std::sscanf(color->getValueString().c_str(), "%f %f %f %f", &d.color[0], &d.color[1], &d.color[2], &d.color[3]) == 4;
+    g_drawables.push_back(std::move(d));
+}
+
+bool hasVisualBelow(sofa::simulation::Node* node)
+{
+    for (const auto& child : node->child)
+    {
+        auto* s = child->getMechanicalState();
+        if ((isVec3(s) && isVisual(s) && isSurface(child->getMeshTopology())) || hasVisualBelow(child.get())) return true;
+    }
+    return false;
+}
+
+// Walk the initialised scene and collect what can be grabbed and what is drawn.
+void collect(sofa::simulation::Node* node)
+{
+    auto* state = node->getMechanicalState();
+    auto* topo = node->getMeshTopology();
+    if (isVec3(state) && node->getName() != "mouse")
+    {
+        if (isVolume(topo) && !isMapped(node))
+        {
+            g_bodies.push_back({node, state, nullptr, std::vector<float>(3 * state->getSize(), 0.f)});
+            if (!hasVisualBelow(node)) addDrawable(state, boundaryOf(topo));
+        }
+        else if (isSurface(topo) && (isVisual(state) || !isMapped(node)))
+        {
+            addDrawable(state, surfaceOf(topo));
+            // a free-standing surface (an obstacle, the floor) is drawn in neutral grey
+            if (auto& d = g_drawables.back(); !d.hasColor && !isVisual(state))
+            {
+                const float grey[4] = {0.45f, 0.47f, 0.52f, 1.f};
+                std::copy(grey, grey + 4, d.color);
+                d.hasColor = true;
+            }
+        }
+    }
+    for (const auto& child : node->child) collect(child.get());
+}
+
+float* readPositions(State* state, std::vector<float>& out)
+{
+    const auto n = std::min<sofa::Size>(state->getSize(), out.size() / 3);
+    for (sofa::Size i = 0; i < n; ++i)
+    {
+        out[3 * i] = (float)state->getPX(i);
+        out[3 * i + 1] = (float)state->getPY(i);
+        out[3 * i + 2] = (float)state->getPZ(i);
+    }
+    return out.data();
 }
 } // namespace
 
@@ -88,71 +178,41 @@ static void initOnce()
 
 extern "C" {
 
+// 0 on success; 1: SOFA could not build the scene; 2: nothing to draw.
 EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
 {
     initOnce();
+    g_bodies.clear();
+    g_drawables.clear();
     g_root = sofa::simulation::SceneLoaderXML::loadFromMemory("scene.scn", xml);
     if (!g_root) { std::printf("sim_load: scene did not load\n"); return 1; }
 
-    // The deformable body: the first volume mesh in the scene.
-    BaseMeshTopology* body = nullptr;
-    for (auto* t : g_root->getTreeObjects<BaseMeshTopology>())
-        if (t->getNbTetrahedra() + t->getNbHexahedra() > 0) { body = t; break; }
-    if (!body) { std::printf("sim_load: no tetrahedra or hexahedra in the scene\n"); return 2; }
-    auto* bodyNode = dynamic_cast<sofa::simulation::Node*>(body->getContext());
-    g_state = bodyNode->getMechanicalState();
-    if (!g_state) { std::printf("sim_load: body has no mechanical state\n"); return 3; }
-
-    // Mouse: one free point, and a spring from one body node to it (stiffness 0 until a drag starts).
+    // Mouse: one free point that the grabbed body is pulled towards.
     auto* factory = sofa::core::ObjectFactory::getInstance();
     auto mouseNode = g_root->createChild("mouse");
     BaseObjectDescription md("m", "MechanicalObject");
     md.setAttribute("template", "Vec3");
     md.setAttribute("position", "0 0 0");
     g_mouse = factory->createObject(mouseNode.get(), &md).get();
-
-    BaseObjectDescription sd("mousePull", "RestShapeSpringsForceField");
-    sd.setAttribute("template", "Vec3");
-    sd.setAttribute("points", "0");
-    sd.setAttribute("external_points", "0");
-    sd.setAttribute("external_rest_shape", "@/mouse/m");
-    sd.setAttribute("stiffness", "0");
-    g_spring = dynamic_cast<Spring*>(factory->createObject(bodyNode, &sd).get());
-    if (!g_mouse || !g_spring) { std::printf("sim_load: could not create the mouse spring\n"); return 4; }
     g_stiffness = pullStiffness;
 
     sofa::simulation::node::initRoot(g_root.get());
-    buildSurface(body);
-    g_pos.assign(3 * g_state->getSize(), 0.f);
 
-    // Visual model: the first node below the body that holds a surface mesh
-    // (triangles or quads, no volume elements) with its own points and a
-    // mapping onto the body. This is the role OglModel plays in desktop SOFA.
-    g_visualState = nullptr;
-    g_visualTris.clear();
-    std::function<sofa::simulation::Node*(sofa::simulation::Node*)> findVisual = [&](sofa::simulation::Node* parent) -> sofa::simulation::Node*
+    // Meshes are only complete after init (grids, topological mappings), so
+    // bodies are found now and each gets its mouse spring afterwards.
+    collect(g_root.get());
+    for (auto& body : g_bodies)
     {
-        for (const auto& child : parent->child)
-        {
-            auto* topo = child->getMeshTopology();
-            const bool mapped = child->mechanicalMapping.get() != nullptr || !child->mapping.empty();
-            if (topo && mapped && child->getMechanicalState()
-                && topo->getNbTriangles() + topo->getNbQuads() > 0 && topo->getNbTetrahedra() + topo->getNbHexahedra() == 0)
-                return child.get();
-            if (auto* found = findVisual(child.get())) return found;
-        }
-        return nullptr;
-    };
-    if (auto* visu = findVisual(bodyNode))
-    {
-        auto* topo = visu->getMeshTopology();
-        g_visualState = visu->getMechanicalState();
-        for (const auto& t : topo->getTriangles())
-            g_visualTris.insert(g_visualTris.end(), {(int)t[0], (int)t[1], (int)t[2]});
-        for (const auto& q : topo->getQuads())
-            g_visualTris.insert(g_visualTris.end(), {(int)q[0], (int)q[1], (int)q[2], (int)q[0], (int)q[2], (int)q[3]});
-        g_visualPos.assign(3 * g_visualState->getSize(), 0.f);
+        BaseObjectDescription sd("mousePull", "RestShapeSpringsForceField");
+        sd.setAttribute("template", "Vec3");
+        sd.setAttribute("points", "0");
+        sd.setAttribute("external_points", "0");
+        sd.setAttribute("external_rest_shape", "@/mouse/m");
+        sd.setAttribute("stiffness", "0");
+        body.spring = dynamic_cast<Spring*>(factory->createObject(body.node, &sd).get());
+        if (body.spring) { body.spring->init(); body.spring->bwdInit(); }
     }
+    if (g_drawables.empty()) { std::printf("sim_load: nothing to draw\n"); return 2; }
     return 0;
 }
 
@@ -173,55 +233,44 @@ EMSCRIPTEN_KEEPALIVE void sim_step()
 // Values edited in data fields are kept.
 EMSCRIPTEN_KEEPALIVE void sim_reset()
 {
-    g_spring->d_stiffness.setValue({(SReal)0});
+    for (auto& body : g_bodies) if (body.spring) body.spring->d_stiffness.setValue({(SReal)0});
     sofa::simulation::node::reset(g_root.get());
 }
 
 EMSCRIPTEN_KEEPALIVE double sim_time() { return g_root->getTime(); }
 
-EMSCRIPTEN_KEEPALIVE int sim_num_points() { return (int)g_state->getSize(); }
-EMSCRIPTEN_KEEPALIVE int sim_num_tris() { return (int)g_tris.size() / 3; }
-EMSCRIPTEN_KEEPALIVE int* sim_tris() { return g_tris.data(); }
+// Bodies: what the mouse can grab.
+EMSCRIPTEN_KEEPALIVE int sim_num_bodies() { return (int)g_bodies.size(); }
+EMSCRIPTEN_KEEPALIVE int sim_body_num_points(int b) { return (int)g_bodies[b].pos.size() / 3; }
+EMSCRIPTEN_KEEPALIVE float* sim_body_positions(int b) { return readPositions(g_bodies[b].state, g_bodies[b].pos); }
 
-// Visual model (0 points when the scene has none).
-EMSCRIPTEN_KEEPALIVE int sim_visual_num_points() { return g_visualState ? (int)g_visualState->getSize() : 0; }
-EMSCRIPTEN_KEEPALIVE int sim_visual_num_tris() { return (int)g_visualTris.size() / 3; }
-EMSCRIPTEN_KEEPALIVE int* sim_visual_tris() { return g_visualTris.data(); }
-EMSCRIPTEN_KEEPALIVE float* sim_visual_positions()
-{
-    const auto n = g_visualState ? g_visualState->getSize() : 0;
-    for (sofa::Size i = 0; i < n; ++i)
-    {
-        g_visualPos[3 * i] = (float)g_visualState->getPX(i);
-        g_visualPos[3 * i + 1] = (float)g_visualState->getPY(i);
-        g_visualPos[3 * i + 2] = (float)g_visualState->getPZ(i);
-    }
-    return g_visualPos.data();
-}
+// Drawables: what the page draws.
+EMSCRIPTEN_KEEPALIVE int sim_num_drawables() { return (int)g_drawables.size(); }
+EMSCRIPTEN_KEEPALIVE int sim_drawable_num_points(int d) { return (int)g_drawables[d].pos.size() / 3; }
+EMSCRIPTEN_KEEPALIVE float* sim_drawable_positions(int d) { return readPositions(g_drawables[d].state, g_drawables[d].pos); }
+EMSCRIPTEN_KEEPALIVE int sim_drawable_num_tris(int d) { return (int)g_drawables[d].tris.size() / 3; }
+EMSCRIPTEN_KEEPALIVE int* sim_drawable_tris(int d) { return g_drawables[d].tris.data(); }
+// RGBA of the scene's visual model, or null when the scene gives none.
+EMSCRIPTEN_KEEPALIVE float* sim_drawable_color(int d) { return g_drawables[d].hasColor ? g_drawables[d].color : nullptr; }
 
-EMSCRIPTEN_KEEPALIVE float* sim_positions()
-{
-    const auto n = g_state->getSize();
-    for (sofa::Size i = 0; i < n; ++i)
-    {
-        g_pos[3 * i] = (float)g_state->getPX(i);
-        g_pos[3 * i + 1] = (float)g_state->getPY(i);
-        g_pos[3 * i + 2] = (float)g_state->getPZ(i);
-    }
-    return g_pos.data();
-}
-
-EMSCRIPTEN_KEEPALIVE void sim_pull(int index, double x, double y, double z)
+// Pull node `index` of body `b` towards a point; any other body is let go.
+EMSCRIPTEN_KEEPALIVE void sim_pull(int b, int index, double x, double y, double z)
 {
     char buf[96];
     std::snprintf(buf, sizeof buf, "%.9g %.9g %.9g", x, y, z);
     g_mouse->findData("position")->read(buf);
-    if (g_spring->d_points.getValue().size() != 1 || (int)g_spring->d_points.getValue()[0] != index)
+    for (int i = 0; i < (int)g_bodies.size(); ++i)
     {
-        g_spring->d_points.setValue({(sofa::Index)index});
-        (g_spring->*(&SpringAccess::recomputeIndices))();
+        auto* spring = g_bodies[i].spring;
+        if (!spring) continue;
+        if (i != b) { spring->d_stiffness.setValue({(SReal)0}); continue; }
+        if (spring->d_points.getValue().size() != 1 || (int)spring->d_points.getValue()[0] != index)
+        {
+            spring->d_points.setValue({(sofa::Index)index});
+            (spring->*(&SpringAccess::recomputeIndices))();
+        }
+        spring->d_stiffness.setValue({(SReal)g_stiffness});
     }
-    g_spring->d_stiffness.setValue({(SReal)g_stiffness});
 }
 
 // For inspect.cpp (scene graph panel).
@@ -279,7 +328,7 @@ EMSCRIPTEN_KEEPALIVE const char* sim_get_data(const char* path, const char* data
 
 EMSCRIPTEN_KEEPALIVE void sim_release()
 {
-    g_spring->d_stiffness.setValue({(SReal)0});
+    for (auto& body : g_bodies) if (body.spring) body.spring->d_stiffness.setValue({(SReal)0});
 }
 
 } // extern "C"
