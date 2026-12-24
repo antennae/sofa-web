@@ -39,7 +39,7 @@ while read -r d; do INC+=("-I$d"); done < <(
 em++ -w -O2 -std=c++20 -fexceptions "${INC[@]}" \
   -I/usr/include/eigen3 -I"$ROOT/deps/include" \
   -I"$ROOT/build-wasm/external_directories/fetched/nlohmann_json/include" \
-  sim.cpp obj/registry.cpp \
+  sim.cpp inspect.cpp obj/registry.cpp \
   -Wl,--whole-archive obj/libsofa_all.a -Wl,--no-whole-archive \
   "$ROOT/deps/prefix/lib/libtinyxml2.a" \
   -Wl,--allow-multiple-definition -sUSE_ZLIB=1 \
