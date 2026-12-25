@@ -62,3 +62,18 @@ index 20ce0b291b..eb1bf27685 100644
          pid_t pid; // points to a buffer that is used to return the process ID of the new child process.
          const char* argv[] = {"xdg-open", filename.c_str(), nullptr};
          if (posix_spawn(&pid, "/usr/bin/xdg-open", nullptr, nullptr, const_cast<char* const*>(argv), environ) == 0)
+diff --git a/Sofa/framework/Simulation/Core/src/sofa/simulation/task/DefaultTaskScheduler.cpp b/Sofa/framework/Simulation/Core/src/sofa/simulation/task/DefaultTaskScheduler.cpp
+index b25e0e51ad..82199221cc 100644
+--- a/Sofa/framework/Simulation/Core/src/sofa/simulation/task/DefaultTaskScheduler.cpp
++++ b/Sofa/framework/Simulation/Core/src/sofa/simulation/task/DefaultTaskScheduler.cpp
+@@ -119,6 +119,10 @@ void DefaultTaskScheduler::start(const unsigned int NbThread )
+     {
+         m_threadCount = NbThread;
+     }
++#ifdef __EMSCRIPTEN__
++    // No worker threads in the browser build: everything runs on the calling thread.
++    m_threadCount = 1;
++#endif
+ 
+     /* start worker threads */
+     for( unsigned int i=1; i<m_threadCount; ++i)

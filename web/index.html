@@ -164,7 +164,10 @@ function fail(reason) {
 }
 
 // --- scene source: a built-in scene from ./scenes/, or the files the visitor opened ---
-const sofa = await createSofa({ print: sofaPrint, printErr: sofaPrint });
+let quiet = true;                                        // SOFA's own start-up, before any scene
+const sofa = await createSofa({ print: (line) => quiet || sofaPrint(line), printErr: (line) => quiet || sofaPrint(line) });
+sofa._sim_init();
+quiet = false;
 let sceneText, cfg = {}, title = sceneName;
 const provided = new Map();                              // file name -> bytes, for an opened scene
 if (sceneName === '@local') {
@@ -197,7 +200,7 @@ document.getElementById('title').innerText = cfg.title ?? title;
 // draws, and components this build does not have are removed and reported.
 const sofaRepo = 'https://raw.githubusercontent.com/sofa-framework/sofa/master/';
 const parseXml = (text, what) => {
-  const parsed = new DOMParser().parseFromString(text, 'application/xml');
+  const parsed = new DOMParser().parseFromString(text.replace(/&(?!(?:[a-zA-Z]+|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;'), 'application/xml');
   if (parsed.querySelector('parsererror')) fail(`${what} is not valid XML: ` + parsed.querySelector('parsererror').textContent.split('\n')[0]);
   return parsed;
 };
@@ -212,7 +215,7 @@ async function readInclude(href) {
   const own = provided.get(baseName(href));
   if (own) return new TextDecoder().decode(own);
   const places = sceneName === '@local' ? [] : [`./scenes/${href}`];
-  places.push(`${sofaRepo}examples/${href}`, `${sofaRepo}share/${href}`);
+  places.push(`${sofaRepo}examples/${href}`, `${sofaRepo}share/${href}`, `${sofaRepo}examples/Demos/${href}`);
   for (const url of places) {
     const response = await fetch(url).catch(() => null);
     if (response?.ok) return response.text();
@@ -270,11 +273,16 @@ for (const e of [...doc.querySelectorAll('*')]) {
                                           scale: copy('scale'), scale3d: copy('scale3d') }));
       // the mapping that carried the OglModel now only has to move points for display
       for (const m of e.parentNode.children) if (/Mapping$/.test(classOf(m) ?? '') && !m.hasAttribute('isMechanical')) m.setAttribute('isMechanical', 'false');
-    } else addMessage('warning', `Visual model "${name}" has no mesh of its own, so the simulation mesh is drawn in its place.`);
+    } else {
+      // no mesh of its own: it shows the mesh of the node it lives in, carried by its mapping
+      e.before(make('MechanicalObject', { name, template: 'Vec3', tags: 'webVisual', showColor: copy('color') }));
+      for (const m of e.parentNode.children) if (/Mapping$/.test(classOf(m) ?? '') && !m.hasAttribute('isMechanical')) m.setAttribute('isMechanical', 'false');
+    }
     e.remove(); continue;
   }
   // This build is single-threaded: multi-threaded options are switched off ...
-  if (e.getAttribute('parallelInverseProduct') === 'true') e.setAttribute('parallelInverseProduct', 'false');
+  for (const option of ['parallelInverseProduct', 'parallelODESolving', 'parallelCollisionDetectionAndFreeMotion', 'multithreading'])
+    if (/^(true|1)$/i.test(e.getAttribute(option) ?? '')) e.setAttribute(option, 'false');
   if (cls && !hasComponent(cls)) {
     // ... and a component that is missing is replaced by its equivalent when there is one
     const substitute = cls.startsWith('Parallel') ? cls.slice('Parallel'.length) : renamed[cls];
@@ -754,12 +762,18 @@ setPlaying(true);
 
 // --- main loop: one SOFA step per frame while playing ------------------------
 let stepMs = 0, frames = 0;
+let crashed = false;
 function frame() {
   if (dragged >= 0) sofa._sim_pull(draggedBody, dragged, target.x, target.y, target.z);
-  if (playing || stepOnce) {
+  if ((playing || stepOnce) && !crashed) {
     stepOnce = false;
     const t0 = performance.now();
-    sofa._sim_step();
+    try { sofa._sim_step(); }
+    catch (error) {
+      crashed = true; setPlaying(false); playButton.disabled = stepButton.disabled = true;
+      addMessage('error', `SOFA stopped with an internal error during a time step (${error.message ?? error}). The scene is frozen as it was; reload the page to start again.`);
+      logBox.open = true;
+    }
     stepMs += (performance.now() - t0 - stepMs) * 0.05;
   }
   bodies.forEach((body, b) => body.nodes.set(heapFloats(sofa._sim_body_positions(b), 3 * body.n)));
@@ -779,7 +793,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 // for debugging from the console
-window.sofaDemo = { sofa, bodies, drawables, meshes, nodes: bodies[0]?.nodes, nodeAt: (i, v, b = 0) => nodeAt(i, v, b), camera, body,
+window.sofaDemo = { sofa, xml, bodies, drawables, meshes, nodes: bodies[0]?.nodes, nodeAt: (i, v, b = 0) => nodeAt(i, v, b), camera, body,
   get dragged() { return dragged; }, get draggedBody() { return draggedBody; } };
 requestAnimationFrame(frame);
 </script>

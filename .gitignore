@@ -16,3 +16,4 @@ probe/probe.wasm
 *.syms
 
 .playwright-mcp/
+web/dist-debug/

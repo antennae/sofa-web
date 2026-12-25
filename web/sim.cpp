@@ -10,6 +10,9 @@
 #include <sofa/simulation/Simulation.h>
 #include <sofa/simulation/common/SceneLoaderXML.h>
 #include <sofa/simulation/common/init.h>
+#include <sofa/simulation/task/MainTaskSchedulerFactory.h>
+#include <sofa/simulation/task/TaskScheduler.h>
+#include <sofa/component/init.h>
 #include <sofa/simulation/graph/init.h>
 #include <sofa/component/solidmechanics/spring/RestShapeSpringsForceField.h>
 #include <sofa/defaulttype/VecTypes.h>
@@ -117,12 +120,21 @@ void addDrawable(State* state, std::vector<int> tris)
     g_drawables.push_back(std::move(d));
 }
 
+// The mesh of a node: its own, or failing that the nearest one above it.
+BaseMeshTopology* meshFor(sofa::simulation::Node* node)
+{
+    for (sofa::core::objectmodel::BaseNode* n = node; n; n = n->getFirstParent())
+        if (auto* t = static_cast<sofa::simulation::Node*>(n)->meshTopology.get()) return t;
+    return nullptr;
+}
+
 bool hasVisualBelow(sofa::simulation::Node* node)
 {
     for (const auto& child : node->child)
     {
         auto* s = child->getMechanicalState();
-        if ((isVec3(s) && isVisual(s) && isSurface(child->getMeshTopology())) || hasVisualBelow(child.get())) return true;
+        auto* t = meshFor(child.get());
+        if ((isVec3(s) && isVisual(s) && (isSurface(t) || isVolume(t))) || hasVisualBelow(child.get())) return true;
     }
     return false;
 }
@@ -131,16 +143,20 @@ bool hasVisualBelow(sofa::simulation::Node* node)
 void collect(sofa::simulation::Node* node)
 {
     auto* state = node->getMechanicalState();
-    auto* topo = node->getMeshTopology();
+    auto* topo = meshFor(node);
     if (isVec3(state) && node->getName() != "mouse")
     {
-        if (isVolume(topo) && !isMapped(node))
+        if (isVisual(state))
+        {
+            // a visual model without a mesh of its own shows the mesh it lives in
+            if (isSurface(topo)) addDrawable(state, surfaceOf(topo));
+            else if (isVolume(topo)) addDrawable(state, boundaryOf(topo));
+        }
+        else if (isVolume(topo) && topo->getContext() == node && !isMapped(node))
         {
             g_bodies.push_back({node, state, nullptr, std::vector<float>(3 * state->getSize(), 0.f)});
             if (!hasVisualBelow(node)) addDrawable(state, boundaryOf(topo));
         }
-        else if (isSurface(topo) && isVisual(state))
-            addDrawable(state, surfaceOf(topo));
     }
     for (const auto& child : node->child) collect(child.get());
 }
@@ -165,6 +181,13 @@ static void initOnce()
     sofa::simulation::common::init();
     sofa::simulation::graph::init();
     registerAllComponents(sofa::core::ObjectFactory::getInstance());
+    // The modules' own start-up code does more than register components (the
+    // direct solvers register their ordering methods there, for one). It also
+    // tries to find each module as a plugin file, which fails harmlessly here.
+    sofa::component::init();
+    // One thread: this build has no worker threads, but components that use
+    // the task scheduler still need it to exist.
+    sofa::simulation::MainTaskSchedulerFactory::createInRegistry()->init(1);
     once = true;
 }
 
@@ -209,6 +232,9 @@ EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
 
 // Whether a component class exists in this build (the page uses it to tell the
 // user which components of a scene are not available).
+// SOFA's one-time start-up. The page calls it first and hides what it prints.
+EMSCRIPTEN_KEEPALIVE void sim_init() { initOnce(); }
+
 EMSCRIPTEN_KEEPALIVE int sim_has_component(const char* className)
 {
     initOnce();

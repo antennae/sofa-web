@@ -43,7 +43,7 @@ em++ -w -O2 -std=c++20 -fexceptions "${INC[@]}" \
   -Wl,--whole-archive obj/libsofa_all.a -Wl,--no-whole-archive \
   "$ROOT/deps/prefix/lib/libtinyxml2.a" \
   -Wl,--allow-multiple-definition -sUSE_ZLIB=1 \
-  -sALLOW_MEMORY_GROWTH=1 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,node \
+  -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=8388608 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,node \
   -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPF32,HEAP32,FS \
   --no-entry \
   -o dist/sofa.js
