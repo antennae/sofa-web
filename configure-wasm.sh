@@ -1,5 +1,10 @@
 #!/bin/bash
 # Configure SOFA (sofa-src) for WebAssembly as one static, headless build.
+# Extra arguments go to cmake. The published build uses the two plugins copied into plugins/:
+#   ./configure-wasm.sh "-DSOFA_EXTERNAL_DIRECTORIES=$PWD/plugins/SoftRobots;$PWD/plugins/SoftRobots.Inverse" \
+#       -DSOFTROBOTS_BUILD_TESTS=OFF -DSOFTROBOTSINVERSE_BUILD_TESTS=OFF -DSOFTROBOTSINVERSE_ENABLE_QPOASES=ON
+# then: ninja -C build-wasm -k 0   (the shared-library link steps fail; only the objects are used)
+#       web/build.sh --rearchive
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 source "$ROOT/emsdk/emsdk_env.sh" >/dev/null 2>&1
