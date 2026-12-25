@@ -3,6 +3,7 @@
 // VisualStyle display flags. Desktop SOFA implements that interface with
 // OpenGL. This one records what is drawn, as points, line segments, triangles
 // and spheres, for the page to draw with three.js.
+#include <sofa/component/visual/VisualStyle.h>
 #include <sofa/core/visual/VisualParams.h>
 #include <sofa/helper/visual/DrawTool.h>
 #include <sofa/simulation/Node.h>
@@ -293,14 +294,62 @@ private:
 };
 
 RecordingDrawTool g_tool;
-std::string g_flags;   // display flags to start the draw pass with; empty: SOFA's defaults
+
+// Display flags, as in runSofa's Display Flags window: they are those of the
+// VisualStyle in the root node when the scene has one, and otherwise a set of
+// flags the draw pass starts with.
+using sofa::core::visual::DisplayFlags;
+using sofa::core::visual::tristate;
+DisplayFlags g_baseFlags;
+
+sofa::component::visual::VisualStyle* rootStyle()
+{
+    for (const auto& obj : simRoot()->object)
+        if (auto* style = dynamic_cast<sofa::component::visual::VisualStyle*>(obj.get())) return style;
+    return nullptr;
+}
+
+struct Flag { tristate (DisplayFlags::*get)() const; DisplayFlags& (DisplayFlags::*set)(tristate); bool byDefault; };
+const Flag g_flagTable[] = {
+    {&DisplayFlags::getShowVisualModels, &DisplayFlags::setShowVisualModels, true},
+    {&DisplayFlags::getShowBehaviorModels, &DisplayFlags::setShowBehaviorModels, false},
+    {&DisplayFlags::getShowForceFields, &DisplayFlags::setShowForceFields, false},
+    {&DisplayFlags::getShowInteractionForceFields, &DisplayFlags::setShowInteractionForceFields, false},
+    {&DisplayFlags::getShowCollisionModels, &DisplayFlags::setShowCollisionModels, false},
+    {&DisplayFlags::getShowBoundingCollisionModels, &DisplayFlags::setShowBoundingCollisionModels, false},
+    {&DisplayFlags::getShowDetectionOutputs, &DisplayFlags::setShowDetectionOutputs, false},
+    {&DisplayFlags::getShowMappings, &DisplayFlags::setShowMappings, false},
+    {&DisplayFlags::getShowMechanicalMappings, &DisplayFlags::setShowMechanicalMappings, false},
+    {&DisplayFlags::getShowWireFrame, &DisplayFlags::setShowWireFrame, false},
+    {&DisplayFlags::getShowNormals, &DisplayFlags::setShowNormals, false},
+};
 } // namespace
 
 extern "C" {
 
-// Display flags the draw pass starts with, e.g. "showBehaviorModels showForceFields".
-// A VisualStyle in the scene still applies on top, for its own node and below.
-EMSCRIPTEN_KEEPALIVE void sim_set_display_flags(const char* flags) { g_flags = flags; }
+// The flags as a bit mask, in the order of g_flagTable (bit 0: visual models).
+EMSCRIPTEN_KEEPALIVE int sim_display_flags()
+{
+    auto* style = rootStyle();
+    const DisplayFlags& flags = style ? style->d_displayFlags.getValue() : g_baseFlags;
+    int mask = 0, bit = 0;
+    for (const auto& f : g_flagTable)
+    {
+        const tristate state = (flags.*f.get)();
+        if (state == tristate::true_value || (state == tristate::neutral_value && f.byDefault)) mask |= 1 << bit;
+        ++bit;
+    }
+    return mask;
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_set_display_flag(int index, int on)
+{
+    if (index < 0 || index >= (int)(sizeof g_flagTable / sizeof g_flagTable[0])) return;
+    auto* style = rootStyle();
+    DisplayFlags flags = style ? style->d_displayFlags.getValue() : g_baseFlags;
+    (flags.*g_flagTable[index].set)(tristate(on != 0));
+    if (style) style->d_displayFlags.setValue(flags); else g_baseFlags = flags;
+}
 
 // Run SOFA's draw pass over the scene and record what the components draw.
 EMSCRIPTEN_KEEPALIVE void sim_draw()
@@ -308,8 +357,7 @@ EMSCRIPTEN_KEEPALIVE void sim_draw()
     g_tool.reset();
     auto* vparams = sofa::core::visual::visualparams::defaultInstance();
     vparams->drawTool() = &g_tool;
-    vparams->displayFlags() = sofa::core::visual::DisplayFlags();
-    if (!g_flags.empty()) { std::istringstream in(g_flags); in >> vparams->displayFlags(); }
+    vparams->displayFlags() = g_baseFlags;
     sofa::simulation::node::draw(vparams, simRoot());
 }
 
