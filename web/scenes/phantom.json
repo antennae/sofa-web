@@ -1,6 +1,7 @@
 {
   "title": "Active prostate phantom, three air chambers",
-  "up": "y",
+  "up": "z",
+  "camera": [-0.5, 1.5, 0.5],
   "smooth": true,
   "color": "#d9a08c",
   "pullStiffness": 5000000000,
