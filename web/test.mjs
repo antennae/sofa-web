@@ -23,9 +23,9 @@ let tip = 0, far = -1; { const a = all(); for (let i = 0; i < n; i++) { const d 
 console.log('tip node', tip, 'start', pos(tip));
 const t = steps(100); console.log('after 100 free steps', pos(tip), t);
 for (const s of cfg.sliders ?? []) {
-  M.ccall('sim_set_data', 'number', ['string', 'string', 'string'], [s.path, s.data, String(s.max)]); steps(100);
+  M.ccall('sim_set_data', 'number', ['string', 'string', 'string'], [s.path, s.data, String(s.max * (s.scale ?? 1))]); steps(100);
   console.log(`slider "${s.label}" = ${s.max} ->`, pos(tip));
-  M.ccall('sim_set_data', 'number', ['string', 'string', 'string'], [s.path, s.data, String(s.value)]); steps(100);
+  M.ccall('sim_set_data', 'number', ['string', 'string', 'string'], [s.path, s.data, String(s.value * (s.scale ?? 1))]); steps(100);
 }
 const before = pos(tip), target = before.map((v, i) => v + (i === 2 ? far * 0.3 : 0));   // pull sideways in z
 for (let i = 0; i < 100; i++) { M._sim_pull(0, tip, ...target); M._sim_step(); }
