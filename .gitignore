@@ -1,4 +1,4 @@
-# Fetched or copied third-party trees (recreate: see patches/ and configure-wasm.sh)
+# Downloaded by build.sh
 emsdk/
 sofa-src/
 plugins/

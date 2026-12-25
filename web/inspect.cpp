@@ -6,7 +6,7 @@
 #include <sofa/core/BaseMapping.h>
 #include <sofa/core/ObjectFactory.h>
 #include <sofa/core/behavior/BaseInteractionForceField.h>
-#include <sofa/core/objectmodel/BaseObject.h>
+#include <sofa/core/objectmodel/BaseComponent.h>
 #include <sofa/defaulttype/AbstractTypeInfo.h>
 #include <sofa/simulation/Colors.h>
 #include <sofa/simulation/DeactivatedNodeVisitor.h>
@@ -61,7 +61,7 @@ const char* colorOf(Base* object)
              && object->toBaseInteractionForceField()->getMechModel1() != object->toBaseInteractionForceField()->getMechModel2())
         type = C::IFFIELD;
     else if (object->toBaseForceField()) type = C::FFIELD;
-    else if (object->toBaseAnimationLoop() || object->toOdeSolver()) type = C::SOLVER;
+    else if (object->toBaseAnimationLoop() || object->toBaseIntegrationScheme()) type = C::SOLVER;
     else if (object->toPipeline() || object->toIntersection() || object->toDetection()
              || object->toContactManager() || object->toCollisionGroupManager())
         type = C::COLLISION;
@@ -83,7 +83,7 @@ const char* statusOf(Base* object)
     return "";
 }
 
-json objectJson(sofa::core::objectmodel::BaseObject* obj)
+json objectJson(sofa::core::objectmodel::BaseComponent* obj)
 {
     json j = {{"id", idOf(obj)}, {"name", obj->getName()}, {"class", obj->getClassName()},
               {"template", obj->getTemplateName()}, {"color", colorOf(obj)}, {"status", statusOf(obj)}};
@@ -204,7 +204,7 @@ EMSCRIPTEN_KEEPALIVE int sim_edit(int id, const char* dataName, const char* valu
     // Many components only take a changed value into account in reinit()
     // (TetrahedronFEMForceField and youngModulus, for one); runSofa's Qt
     // interface calls it after every edit for the same reason.
-    if (auto* object = g_items[id]->toBaseObject()) object->reinit();
+    if (auto* object = g_items[id]->toBaseComponent()) object->reinit();
     return 0;
 }
 

@@ -6,6 +6,7 @@
 #include <sofa/core/ObjectFactory.h>
 #include <sofa/core/behavior/BaseMechanicalState.h>
 #include <sofa/core/topology/BaseMeshTopology.h>
+#include <sofa/helper/ComponentChange.h>
 #include <sofa/simulation/Node.h>
 #include <sofa/simulation/Simulation.h>
 #include <sofa/simulation/common/SceneLoaderXML.h>
@@ -58,7 +59,7 @@ struct Drawable
 };
 
 sofa::simulation::Node::SPtr g_root;
-sofa::core::objectmodel::BaseObject* g_mouse = nullptr;
+sofa::core::objectmodel::BaseComponent* g_mouse = nullptr;
 std::vector<Body> g_bodies;
 std::vector<Drawable> g_drawables;
 double g_stiffness = 0;
@@ -207,9 +208,9 @@ static double scalarOf(sofa::core::objectmodel::BaseData* d)
 }
 
 // The component at a scene path such as "finger/cable/aCableActuator", or null.
-static sofa::core::objectmodel::BaseObject* findObject(const char* path)
+static sofa::core::objectmodel::BaseComponent* findObject(const char* path)
 {
-    sofa::core::objectmodel::BaseObject* obj = nullptr;
+    sofa::core::objectmodel::BaseComponent* obj = nullptr;
     g_root->findLinkDest(obj, std::string("@/") + path, nullptr);
     return obj;
 }
@@ -265,7 +266,10 @@ EMSCRIPTEN_KEEPALIVE void sim_init() { initOnce(); }
 EMSCRIPTEN_KEEPALIVE int sim_has_component(const char* className)
 {
     initOnce();
-    return sofa::core::ObjectFactory::getInstance()->hasCreator(className) ? 1 : 0;
+    // SOFA still accepts the old name of a renamed component.
+    const auto& renamed = sofa::helper::lifecycle::renamedComponents;
+    const auto it = renamed.find(className);
+    return sofa::core::ObjectFactory::getInstance()->hasCreator(it != renamed.end() ? it->second.getNewName() : className) ? 1 : 0;
 }
 
 // 0 on success; 1: the target field does not exist; 2: the source field does not exist.
@@ -350,7 +354,7 @@ static std::vector<float> g_cables;
 EMSCRIPTEN_KEEPALIVE int sim_update_cables()
 {
     g_cables.clear();
-    for (auto* obj : g_root->getTreeObjects<sofa::core::objectmodel::BaseObject>())
+    for (auto* obj : g_root->getTreeObjects<sofa::core::objectmodel::BaseComponent>())
     {
         if (obj->getClassName() != "CableConstraint") continue;
         auto* state = obj->getContext()->getMechanicalState();

@@ -63,6 +63,10 @@ public:
     {
         for (std::size_t i = 0; i + 1 < ps.size(); ++i) line(ps[i], ps[i + 1], c, c);
     }
+    void drawLineStrip(const std::vector<Vec3>& ps, float, const std::vector<RGBAColor>& cs) override
+    {
+        for (std::size_t i = 0; i + 1 < ps.size(); ++i) line(ps[i], ps[i + 1], colorAt(cs, i), colorAt(cs, i + 1));
+    }
     void drawLineLoop(const std::vector<Vec3>& ps, float, const RGBAColor& c) override
     {
         for (std::size_t i = 0; i < ps.size(); ++i) line(ps[i], ps[(i + 1) % ps.size()], c, c);

@@ -50,4 +50,4 @@ em++ -w -O2 -std=c++20 -fexceptions "${INC[@]}" \
 ls -la dist/sofa.js dist/sofa.wasm
 
 # Remove this machine's paths from the published files.
-~/venv/bin/python "$ROOT/web/scrub.py"
+python3 "$ROOT/web/scrub.py"
