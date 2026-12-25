@@ -10,9 +10,8 @@
 #include <sofa/simulation/Simulation.h>
 #include <emscripten/emscripten.h>
 #include <array>
+#include <algorithm>
 #include <cmath>
-#include <sstream>
-#include <string>
 #include <vector>
 
 extern "C" sofa::simulation::Node* simRoot(); // sim.cpp

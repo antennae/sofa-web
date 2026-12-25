@@ -18,8 +18,6 @@
 #include <sofa/defaulttype/VecTypes.h>
 #include <emscripten/emscripten.h>
 #include <algorithm>
-#include <array>
-#include <functional>
 #include <cstdio>
 #include <map>
 #include <sstream>
@@ -208,6 +206,19 @@ static double scalarOf(sofa::core::objectmodel::BaseData* d)
     return std::strtod(d->getValueString().c_str(), nullptr);
 }
 
+// The component at a scene path such as "finger/cable/aCableActuator", or null.
+static sofa::core::objectmodel::BaseObject* findObject(const char* path)
+{
+    sofa::core::objectmodel::BaseObject* obj = nullptr;
+    g_root->findLinkDest(obj, std::string("@/") + path, nullptr);
+    return obj;
+}
+static sofa::core::objectmodel::BaseData* findData(const char* path, const char* data)
+{
+    auto* obj = findObject(path);
+    return obj ? obj->findData(data) : nullptr;
+}
+
 // 0 on success; 1: SOFA could not build the scene.
 EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
 {
@@ -246,23 +257,15 @@ EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
     return 0;
 }
 
-// Whether a component class exists in this build (the page uses it to tell the
-// user which components of a scene are not available).
 // SOFA's one-time start-up. The page calls it first and hides what it prints.
 EMSCRIPTEN_KEEPALIVE void sim_init() { initOnce(); }
 
+// Whether a component class exists in this build (the page uses it to tell the
+// user which components of a scene are not available).
 EMSCRIPTEN_KEEPALIVE int sim_has_component(const char* className)
 {
     initOnce();
     return sofa::core::ObjectFactory::getInstance()->hasCreator(className) ? 1 : 0;
-}
-
-
-static sofa::core::objectmodel::BaseData* findData(const char* path, const char* data)
-{
-    sofa::core::objectmodel::BaseObject* obj = nullptr;
-    g_root->findLinkDest(obj, std::string("@/") + path, nullptr);
-    return obj ? obj->findData(data) : nullptr;
 }
 
 // 0 on success; 1: the target field does not exist; 2: the source field does not exist.
@@ -288,11 +291,17 @@ EMSCRIPTEN_KEEPALIVE void sim_step()
     sofa::simulation::node::animate(g_root.get(), g_root->getDt());
 }
 
+// Let go of whatever the mouse holds.
+EMSCRIPTEN_KEEPALIVE void sim_release()
+{
+    for (auto& body : g_bodies) if (body.spring) body.spring->d_stiffness.setValue({(SReal)0});
+}
+
 // Back to the initial state, as runSofa's reset does: positions, velocities and time.
 // Values edited in data fields are kept.
 EMSCRIPTEN_KEEPALIVE void sim_reset()
 {
-    for (auto& body : g_bodies) if (body.spring) body.spring->d_stiffness.setValue({(SReal)0});
+    sim_release();
     sofa::simulation::node::reset(g_root.get());
 }
 
@@ -366,8 +375,7 @@ EMSCRIPTEN_KEEPALIVE float* sim_cables() { return g_cables.data(); }
 // Set one data field of one component, e.g. ("finger/cable/aCableActuator", "value", "10").
 EMSCRIPTEN_KEEPALIVE int sim_set_data(const char* path, const char* data, const char* value)
 {
-    sofa::core::objectmodel::BaseObject* obj = nullptr;
-    g_root->findLinkDest(obj, std::string("@/") + path, nullptr);
+    auto* obj = findObject(path);
     if (!obj) { std::printf("sim_set_data: no object at %s\n", path); return 1; }
     auto* d = obj->findData(data);
     if (!d) { std::printf("sim_set_data: %s has no data %s\n", path, data); return 2; }
@@ -378,16 +386,9 @@ EMSCRIPTEN_KEEPALIVE int sim_set_data(const char* path, const char* data, const 
 EMSCRIPTEN_KEEPALIVE const char* sim_get_data(const char* path, const char* data)
 {
     static std::string out;
-    out.clear();
-    sofa::core::objectmodel::BaseObject* obj = nullptr;
-    g_root->findLinkDest(obj, std::string("@/") + path, nullptr);
-    if (auto* d = obj ? obj->findData(data) : nullptr) out = d->getValueString();
+    auto* d = findData(path, data);
+    out = d ? d->getValueString() : "";
     return out.c_str();
-}
-
-EMSCRIPTEN_KEEPALIVE void sim_release()
-{
-    for (auto& body : g_bodies) if (body.spring) body.spring->d_stiffness.setValue({(SReal)0});
 }
 
 } // extern "C"

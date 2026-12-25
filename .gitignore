@@ -8,9 +8,6 @@ deps/
 build-wasm/
 web/obj/
 web/dist/
-probe/libsofa_all.a
-probe/probe.js
-probe/probe.wasm
 *.log
 *.rsp
 *.syms

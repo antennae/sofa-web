@@ -13,6 +13,7 @@
 #include <sofa/simulation/Node.h>
 #include <emscripten/emscripten.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <vector>
