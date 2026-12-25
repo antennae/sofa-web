@@ -185,11 +185,19 @@ def main():
         out_cases.append({"error": error, "firstError": first_error, "values": values, "truth": info["truth"], "guess": info["guess"],
                           "appliedForce": info["force"], "steps": info["steps"], "reference": info["trace"]})
 
+    import trimesh
+    centre = np.asarray(trimesh.load(MESHES / "prostate.stl").vertices).mean(axis=0)
     # The demo shows the SHOW presses that end closest to the true contact, widest slide first.
     out_cases = sorted(sorted(out_cases, key=lambda c: c["error"])[:SHOW], key=lambda c: -c["firstError"])
     for number, case in enumerate(out_cases, 1):
         print(f"shown as press {number}: first guess off by {case['firstError']:.2f} mm, ends {case['error']:.2f} mm from the true contact")
         case["label"] = f"press {number}"
+        # look at the pressed side: from outside the contact, turned a little so the force arrow is not seen end-on
+        out = np.array(case["truth"]) - centre
+        out /= np.linalg.norm(out)
+        side = np.cross([0.0, 0.0, 1.0], out)
+        side = side / np.linalg.norm(side) if np.linalg.norm(side) > 1e-6 else np.array([1.0, 0.0, 0.0])
+        case["camera"] = (out + 0.45 * side + np.array([0.0, 0.0, 0.25])).round(3).tolist()
         del case["error"], case["firstError"]
 
     header = (

@@ -688,7 +688,8 @@ const place = (s, u, f) => center.clone().addScaledVector(side, s * radius).addS
 const camera = new THREE.PerspectiveCamera(38, 1, radius / 100, radius * 100);
 camera.up.copy(up);
 // cfg.camera: direction from the body to the camera, in scene coordinates
-const viewDir = cfg.camera ? new THREE.Vector3(...cfg.camera).normalize()
+const cameraFrom = theCase?.camera ?? cfg.camera;                   // a case may bring its own view
+const viewDir = cameraFrom ? new THREE.Vector3(...cameraFrom).normalize()
                            : place(0.55, 0.45, 1).sub(center).normalize();
 camera.position.copy(center).addScaledVector(viewDir, radius * 4);
 const controls = new OrbitControls(camera, renderer.domElement);

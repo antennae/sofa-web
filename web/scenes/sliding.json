@@ -173,7 +173,12 @@
      ]
     }
    },
-   "label": "press 1"
+   "label": "press 1",
+   "camera": [
+    1.038,
+    0.352,
+    0.285
+   ]
   },
   {
    "values": {
@@ -264,7 +269,12 @@
      ]
     }
    },
-   "label": "press 2"
+   "label": "press 2",
+   "camera": [
+    -0.593,
+    0.875,
+    -0.041
+   ]
   },
   {
    "values": {
@@ -355,7 +365,12 @@
      ]
     }
    },
-   "label": "press 3"
+   "label": "press 3",
+   "camera": [
+    -0.633,
+    -0.858,
+    -0.005
+   ]
   },
   {
    "values": {
@@ -446,7 +461,12 @@
      ]
     }
    },
-   "label": "press 4"
+   "label": "press 4",
+   "camera": [
+    0.198,
+    -1.058,
+    0.042
+   ]
   },
   {
    "values": {
@@ -537,7 +557,12 @@
      ]
     }
    },
-   "label": "press 5"
+   "label": "press 5",
+   "camera": [
+    0.547,
+    -0.281,
+    -0.658
+   ]
   }
  ]
 }
