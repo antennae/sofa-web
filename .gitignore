@@ -17,3 +17,4 @@ probe/probe.wasm
 
 .playwright-mcp/
 web/dist-debug/
+__pycache__/

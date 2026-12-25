@@ -194,12 +194,27 @@ static void initOnce()
 
 extern "C" {
 
+// Step rules stand in for the small Python controllers of desktop scenes, which the page cannot
+// run. Before each time step:  to = scale * from + add  (scalar data fields).
+struct StepRule { sofa::core::objectmodel::BaseData* to; sofa::core::objectmodel::BaseData* from; double scale, add; };
+static std::vector<StepRule> g_rules;
+
+// A scalar field at full precision (its text form keeps only 6 digits).
+static double scalarOf(sofa::core::objectmodel::BaseData* d)
+{
+    if (auto* v = dynamic_cast<sofa::Data<double>*>(d)) return v->getValue();
+    if (auto* v = dynamic_cast<sofa::Data<float>*>(d)) return v->getValue();
+    if (auto* v = dynamic_cast<sofa::Data<sofa::type::vector<double>>*>(d)) return v->getValue().empty() ? 0.0 : v->getValue()[0];
+    return std::strtod(d->getValueString().c_str(), nullptr);
+}
+
 // 0 on success; 1: SOFA could not build the scene.
 EMSCRIPTEN_KEEPALIVE int sim_load(const char* xml, double pullStiffness)
 {
     initOnce();
     g_bodies.clear();
     g_drawables.clear();
+    g_rules.clear();
     g_root = sofa::simulation::SceneLoaderXML::loadFromMemory("scene.scn", xml);
     if (!g_root) { std::printf("sim_load: scene did not load\n"); return 1; }
 
@@ -242,8 +257,34 @@ EMSCRIPTEN_KEEPALIVE int sim_has_component(const char* className)
     return sofa::core::ObjectFactory::getInstance()->hasCreator(className) ? 1 : 0;
 }
 
+
+static sofa::core::objectmodel::BaseData* findData(const char* path, const char* data)
+{
+    sofa::core::objectmodel::BaseObject* obj = nullptr;
+    g_root->findLinkDest(obj, std::string("@/") + path, nullptr);
+    return obj ? obj->findData(data) : nullptr;
+}
+
+// 0 on success; 1: the target field does not exist; 2: the source field does not exist.
+EMSCRIPTEN_KEEPALIVE int sim_add_step_rule(const char* toPath, const char* toData,
+                                           const char* fromPath, const char* fromData, double scale, double add)
+{
+    auto* to = findData(toPath, toData);
+    auto* from = findData(fromPath, fromData);
+    if (!to) { std::printf("sim_add_step_rule: no %s.%s\n", toPath, toData); return 1; }
+    if (!from) { std::printf("sim_add_step_rule: no %s.%s\n", fromPath, fromData); return 2; }
+    g_rules.push_back({to, from, scale, add});
+    return 0;
+}
+
 EMSCRIPTEN_KEEPALIVE void sim_step()
 {
+    for (const auto& r : g_rules)
+    {
+        char text[40];
+        std::snprintf(text, sizeof text, "%.17g", r.scale * scalarOf(r.from) + r.add);
+        r.to->read(text);
+    }
     sofa::simulation::node::animate(g_root.get(), g_root->getDt());
 }
 
