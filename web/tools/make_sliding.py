@@ -16,7 +16,7 @@ scenes/sliding.json.
 Run from anywhere:
   SOFA_ROOT=~/workspace/sofa/build \
   PYTHONPATH=~/workspace/sofa/build/lib/python3/site-packages:~/workspace/prostate-biobot/src \
-  ~/venv/bin/python make_sliding.py [number of cases] [work dir]
+  ~/venv/bin/python make_sliding.py [number of cases to generate] [work dir]
 Nothing in the prostate-biobot project is written to; run outputs go to the work dir.
 """
 import importlib.util
@@ -33,6 +33,7 @@ BIOBOT = Path.home() / "workspace" / "prostate-biobot"
 MESHES = BIOBOT / "assets" / "meshes" / "active_phantom_1"
 SCENES = Path(__file__).resolve().parents[1] / "scenes"
 DRIVER = BIOBOT / "scripts" / "localization" / "sim_experiment" / "autotest_sim_spherical_localization.py"
+SHOW = 5                           # presses kept for the demo, out of those generated
 CHECK = (1, 10, 50, 100)           # steps whose result is kept as the reference, plus the last one
 FILES = {                          # project file -> name in scenes/
     "phantom_volumetric.vtk": "sliding_volume.vtk",
@@ -149,7 +150,7 @@ def template_of(xml_text):
 
 
 def main():
-    n_cases = int(sys.argv[1]) if len(sys.argv) > 1 else 6
+    n_cases = int(sys.argv[1]) if len(sys.argv) > 1 else 20
     work = Path(sys.argv[2] if len(sys.argv) > 2 else "/tmp/make_sliding")
     work.mkdir(parents=True, exist_ok=True)
 
@@ -181,8 +182,15 @@ def main():
         print(f"case {i}: vertex {info['test_id']}, |force| {np.linalg.norm(info['force']):.0f}, "
               f"truth {np.round(info['truth'], 2)}, first guess off by {first_error:.2f} mm, "
               f"estimate {np.round(final, 2)}, error {error:.2f} mm after {info['steps']} steps")
-        out_cases.append({"label": f"press {len(out_cases) + 1}", "values": values, "truth": info["truth"], "guess": info["guess"],
+        out_cases.append({"error": error, "firstError": first_error, "values": values, "truth": info["truth"], "guess": info["guess"],
                           "appliedForce": info["force"], "steps": info["steps"], "reference": info["trace"]})
+
+    # The demo shows the SHOW presses that end closest to the true contact, widest slide first.
+    out_cases = sorted(sorted(out_cases, key=lambda c: c["error"])[:SHOW], key=lambda c: -c["firstError"])
+    for number, case in enumerate(out_cases, 1):
+        print(f"shown as press {number}: first guess off by {case['firstError']:.2f} mm, ends {case['error']:.2f} mm from the true contact")
+        case["label"] = f"press {number}"
+        del case["error"], case["firstError"]
 
     header = (
         '<?xml version="1.0"?>\n'
