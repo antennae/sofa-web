@@ -190,8 +190,8 @@ def main():
     # The demo shows the SHOW presses that end closest to the true contact, widest slide first.
     out_cases = sorted(sorted(out_cases, key=lambda c: c["error"])[:SHOW], key=lambda c: -c["firstError"])
     for number, case in enumerate(out_cases, 1):
-        print(f"shown as press {number}: first guess off by {case['firstError']:.2f} mm, ends {case['error']:.2f} mm from the true contact")
-        case["label"] = f"press {number}"
+        print(f"shown as case {number}: first guess off by {case['firstError']:.2f} mm, ends {case['error']:.2f} mm from the true contact")
+        case["label"] = f"case {number}"
         # look at the pressed side: from outside the contact, turned a little so the force arrow is not seen end-on
         out = np.array(case["truth"]) - centre
         out /= np.linalg.norm(out)

@@ -32,7 +32,7 @@ async (page) => {
           return { drawn: `${d.drawables.length} surfaces, ${d.bodies.length} bodies, debug ${s._sim_draw_num_points()}p ${s._sim_draw_num_lines()}l ${s._sim_draw_num_triangles()}t ${s._sim_draw_num_spheres()}s`,
                    time: +s._sim_time().toFixed(3) };
         }));
-        r.status = (await page.locator('#status').innerText()).replace(/^.*triangles, /, '');
+        r.status = (await page.locator('#stats').textContent()).replace(/^.*triangles, /, '');
       } else r.status = (await page.locator('#status').innerText()).slice(0, 80);
       if (pageErrors.length) r.pageErrors = [...new Set(pageErrors)].slice(0, 2);
       await page.screenshot({ path: OUT + name + '.png' });
