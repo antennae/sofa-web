@@ -134,7 +134,7 @@ bool hasVisualBelow(sofa::simulation::Node* node)
     {
         auto* s = child->getMechanicalState();
         auto* t = meshFor(child.get());
-        if ((isVec3(s) && isVisual(s) && (isSurface(t) || isVolume(t))) || hasVisualBelow(child.get())) return true;
+        if ((isVec3(s) && s->getContext() == child.get() && isVisual(s) && (isSurface(t) || isVolume(t))) || hasVisualBelow(child.get())) return true;
     }
     return false;
 }
@@ -144,7 +144,8 @@ void collect(sofa::simulation::Node* node)
 {
     auto* state = node->getMechanicalState();
     auto* topo = meshFor(node);
-    if (isVec3(state) && node->getName() != "mouse")
+    // only points that belong to this node (a node without its own points reports its parent's)
+    if (isVec3(state) && state->getContext() == node && node->getName() != "mouse")
     {
         if (isVisual(state))
         {
